@@ -10,6 +10,8 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const Camera = require('../lib/accessories/camera.js')
+const { buildRecordingArgs } = require('../lib/camera_recording.js')
+const { Mp4BoxParser, Fmp4SegmentAssembler } = require('../lib/fmp4_parser.js')
 
 // FFMPEG_PATH: set by test/integration/run.js to the ffmpeg installed with the packed plugin (CI's unit job installs
 // with --ignore-scripts, so ffmpeg-for-homebridge's binary is only downloaded in the integration setup).
@@ -135,5 +137,96 @@ const available = ffmpegPath && fs.existsSync(ffmpegPath)
     assert.ok(res.exit !== 'streaming' && res.exit !== 0, `ffmpeg exit ${res.exit}`)
     assert.ok(!res.firstFrame)
     assert.strictEqual(res.videoPackets, 0)
+  })
+
+  describe('HKSV fragmented MP4 recording (#63)', function () {
+    const recordingConfig = {
+      prebufferLength: 4000,
+      eventTriggerTypes: [1],
+      mediaContainerConfiguration: { type: 0, fragmentLength: 4000 },
+      videoCodec: {
+        type: 0,
+        parameters: { profile: 1, level: 1, bitRate: 800, iFrameInterval: 2000 },
+        resolution: [640, 360, 15],
+      },
+      audioCodec: {
+        type: 0, // AAC_LC
+        audioChannels: 1,
+        bitrateMode: 0,
+        samplerate: 1, // 16kHz
+        bitrate: 24,
+      },
+    }
+
+    function countMoovTracks(initSegment) {
+      const top = new Mp4BoxParser().push(initSegment)
+      const moov = top.find((b) => b.type === 'moov')
+      assert.ok(moov, 'init segment contains moov')
+      const children = new Mp4BoxParser().push(moov.data.subarray(8))
+      return children.filter((b) => b.type === 'trak').length
+    }
+
+    function recordFile({ videoProcessing, file, includeAudio }) {
+      const args = buildRecordingArgs({
+        rtspUrl: 'RTSP_URL',
+        rtspTransport: 'tcp',
+        videoProcessing,
+        recordingConfig,
+        includeAudio,
+      })
+      // Replace RTSP transport option with local file input (run faster than real time for fast CI)
+      args.splice(args.indexOf('-rtsp_transport'), 2)
+      args[args.indexOf('RTSP_URL')] = file
+
+      return new Promise((resolve, reject) => {
+        const proc = cp.spawn(ffmpegPath, args)
+        const assembler = new Fmp4SegmentAssembler()
+        const segments = []
+        let stderr = ''
+        proc.stdout.on('data', (chunk) => {
+          try {
+            segments.push(...assembler.push(chunk))
+          } catch (err) {
+            proc.kill('SIGKILL')
+            reject(err)
+          }
+        })
+        proc.stderr.on('data', (d) => { stderr += d })
+        proc.on('error', reject)
+        proc.on('close', (code) => resolve({ code, segments, stderr }))
+      })
+    }
+
+    for (const videoProcessing of ['copy', 'transcode']) {
+      it(`${videoProcessing} mode with audio produces valid fMP4 init (2 tracks) and moof+mdat fragments`, async function () {
+        const res = await recordFile({ videoProcessing, file: withAudioFile, includeAudio: true })
+        assert.strictEqual(res.code, 0, `ffmpeg exit ${res.code}\n${res.stderr.slice(-1500)}`)
+        assert.ok(res.segments.length >= 3, `expected init + >=2 fragments, got ${res.segments.length}`)
+        assert.strictEqual(res.segments[0].type, 'init')
+        const initBoxes = new Mp4BoxParser().push(res.segments[0].data).map((b) => b.type)
+        assert.ok(initBoxes.includes('ftyp') && initBoxes.includes('moov'), initBoxes.join(','))
+        assert.strictEqual(countMoovTracks(res.segments[0].data), 2, 'video + audio tracks')
+        for (const frag of res.segments.slice(1)) {
+          assert.strictEqual(frag.type, 'fragment')
+          const types = new Mp4BoxParser().push(frag.data).map((b) => b.type)
+          assert.strictEqual(types[0], 'moof')
+          assert.strictEqual(types[types.length - 1], 'mdat')
+        }
+      })
+
+      it(`${videoProcessing} mode without audio produces video-only fMP4 (1 track, honors RecordingAudioActive=false)`, async function () {
+        const res = await recordFile({ videoProcessing, file: withAudioFile, includeAudio: false })
+        assert.strictEqual(res.code, 0, `ffmpeg exit ${res.code}\n${res.stderr.slice(-1500)}`)
+        assert.ok(res.segments.length >= 3)
+        assert.strictEqual(countMoovTracks(res.segments[0].data), 1, 'video-only track')
+      })
+    }
+
+    it('optional audio mapping (-map 0:a:0?) succeeds cleanly on a video-only source even when includeAudio is true', async function () {
+      const res = await recordFile({ videoProcessing: 'copy', file: videoOnlyFile, includeAudio: true })
+      assert.strictEqual(res.code, 0, `ffmpeg exit ${res.code}\n${res.stderr.slice(-1500)}`)
+      assert.ok(res.segments.length >= 3)
+      assert.strictEqual(countMoovTracks(res.segments[0].data), 1, 'falls back to video-only cleanly')
+    })
   })
 })

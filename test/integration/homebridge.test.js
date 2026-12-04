@@ -929,5 +929,150 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
       hb2.assertAlive()
       assert.ok(!FATAL_PATTERNS.some((p) => p.test(hb2.log)), hb2.tail(80))
     })
+
+    it('enables HomeKit Secure Video in place (with hksvCameraIds filter) and disables it cleanly without re-creating accessories (#63)', async function () {
+      await hb2.stop()
+      const waitForLog = (re, message) => waitFor(() => re.test(hb2.log), { timeout: 10000, message })
+      const getAcc = async (name) => (await hap.accessories()).find((a) => a.name === name)
+      const svcTypes = (acc) => acc.services.map((s) => s.type)
+
+      // Baseline: HKSV is off by default; capture Front Doorbell's aid
+      await startHb2({})
+      const beforeDoorbell = await waitFor(() => getAcc('Front Doorbell'), { message: 'baseline Front Doorbell' })
+      assert.ok(!svcTypes(beforeDoorbell).includes(T.CameraRecordingManagement), 'HKSV off by default')
+      assert.ok(!svcTypes(beforeDoorbell).includes(T.CameraOperatingMode))
+      assert.ok(!svcTypes(beforeDoorbell).includes(T.DataStreamTransportManagement))
+
+      // Enable HKSV on Front Doorbell only (hksvCameraIds filter)
+      await hb2.stop()
+      await startHb2({ enableHksv: true, hksvCameraIds: ['Front Doorbell'], hksvVideoProcessing: 'copy', hksvMotionTimeoutSecs: 20 })
+      assert.match(hb2.log, /Removing 0 accessories/)
+      assert.match(hb2.log, /Adding 0 accessories/)
+      await waitForLog(/Camera \[Front Doorbell\] \[ID\]:70 has HomeKit Secure Video enabled \(video: copy, stream: HD, motion hold: 20s\)/,
+        'HKSV enabled log line')
+
+      const doorbell = await waitFor(async () => {
+        const acc = await getAcc('Front Doorbell')
+        return acc && svcTypes(acc).includes(T.CameraRecordingManagement) && acc
+      }, { message: 'Front Doorbell HKSV services' })
+      assert.strictEqual(doorbell.aid, beforeDoorbell.aid, 'same accessory (no re-registration)')
+      assert.ok(svcTypes(doorbell).includes(T.CameraOperatingMode), 'CameraOperatingMode present')
+      assert.ok(svcTypes(doorbell).includes(T.DataStreamTransportManagement), 'DataStreamTransportManagement present')
+
+      const garage = await getAcc('Garage Camera')
+      assert.ok(!svcTypes(garage).includes(T.CameraRecordingManagement), 'Garage Camera excluded by hksvCameraIds')
+
+      // Verify RecordingManagement links both MotionSensor and DataStreamTransportManagement
+      const recSvc = doorbell.services.find((s) => s.type === T.CameraRecordingManagement)
+      const motionSvc = doorbell.services.find((s) => s.type === T.MotionSensor)
+      const hdsSvc = doorbell.services.find((s) => s.type === T.DataStreamTransportManagement)
+      assert.ok(recSvc.linked.includes(motionSvc.iid), `RecordingManagement linked (${recSvc.linked}) includes MotionSensor (${motionSvc.iid})`)
+      assert.ok(recSvc.linked.includes(hdsSvc.iid), `RecordingManagement linked (${recSvc.linked}) includes DataStreamTransportManagement (${hdsSvc.iid})`)
+
+      // Verify SupportedCameraRecordingConfiguration TLV8 (prebuffer >= 4000ms, MOTION trigger, fMP4 4000ms)
+      const supRecRef = await hap.find('Front Doorbell', T.CameraRecordingManagement, T.SupportedCameraRecordingConfiguration)
+      const supRecTlv = tlvDecode(Buffer.from((await hap.get(supRecRef)).value, 'base64'))
+      assert.strictEqual(supRecTlv[1].readInt32LE(0), 4000, 'prebufferLength = 4000ms')
+      assert.ok((supRecTlv[2].readInt32LE(0) & 0x01) !== 0, 'MOTION event trigger advertised')
+      const containerTlv = tlvDecode(supRecTlv[3])
+      assert.strictEqual(containerTlv[1][0], 0, 'FRAGMENTED_MP4 container')
+      assert.strictEqual(tlvDecode(containerTlv[2])[1].readInt32LE(0), 4000, 'fragmentLength = 4000ms')
+
+      // Verify SupportedVideoRecordingConfiguration & SupportedAudioRecordingConfiguration are populated
+      const supRecVal = (await hap.get(supRecRef)).value
+      const supVidRef = await hap.find('Front Doorbell', T.CameraRecordingManagement, T.SupportedVideoRecordingConfiguration)
+      const supAudRef = await hap.find('Front Doorbell', T.CameraRecordingManagement, T.SupportedAudioRecordingConfiguration)
+      const supVidVal = (await hap.get(supVidRef)).value
+      const supAudVal = (await hap.get(supAudRef)).value
+      assert.ok(Buffer.from(supVidVal, 'base64').length > 0)
+      assert.ok(Buffer.from(supAudVal, 'base64').length > 0)
+
+      // HAP-NodeJS marks SelectedCameraRecordingConfiguration / Active / HomeKitCameraActive as adminOnlyAccess,
+      // so unauthenticated insecure-mode (-I) writes must be rejected with INSUFFICIENT_PRIVILEGES (-70401).
+      const selectedTlv = tlv(
+        1, tlv(1, u32(4000), 2, u32(1), 3, tlv(1, u8(0), 2, tlv(1, u32(4000)))),
+        2, tlv(1, u8(0), 2, tlv(1, u8(2), 2, u8(2), 3, u32(2000), 4, u32(4000)), 3, tlv(1, u16(1920), 2, u16(1080), 3, u8(30))),
+        3, tlv(1, u8(0), 2, tlv(1, u8(1), 2, u8(0), 3, u8(3), 4, u32(32))),
+      ).toString('base64')
+      const selRef = await hap.find('Front Doorbell', T.CameraRecordingManagement, T.SelectedCameraRecordingConfiguration)
+      assert.strictEqual((await hap.set(selRef, selectedTlv)).status, -70401, 'adminOnlyAccess enforced on insecure HAP write')
+
+      // Exercise real RecordingManagement deserialization via HAP-NodeJS ControllerStorage (same format on HB1 & HB2):
+      // proves our deterministic configurationHash matches and replays SelectedCameraRecordingConfiguration + Active
+      // into CameraRecordingDelegate, and mirrors HomeKitCameraActive -> MotionSensor.StatusActive.
+      const crypto = require('crypto')
+      const configHash = crypto.createHash('sha256').update(supRecVal).update(supVidVal).update(supAudVal).digest('hex')
+      const storageFile = path.join(hb.storage, 'persist', 'ControllerStorage.CC223DE3CE31.json')
+      const writeControllerState = (recordingState) => {
+        const doorbellUuid = readCache().find((a) => a.context && a.context.id === 70).UUID
+        const layout = fs.existsSync(storageFile) ? JSON.parse(fs.readFileSync(storageFile, 'utf8')) : { accessories: {} }
+        layout.accessories[doorbellUuid] = [{
+          type: 'camera',
+          controllerData: {
+            data: {
+              streamManagements: [{ id: 0, active: true }, { id: 1, active: true }],
+              recordingManagement: {
+                configurationHash: { algorithm: 'sha256', hash: configHash },
+                selectedConfiguration: selectedTlv,
+                recordingActive: true,
+                recordingAudioActive: true,
+                eventSnapshotsActive: true,
+                homeKitCameraActive: true,
+                periodicSnapshotsActive: true,
+                ...recordingState,
+              },
+            },
+          },
+        }]
+        fs.writeFileSync(storageFile, JSON.stringify(layout))
+      }
+
+      // Restart with persisted active HKSV configuration -> delegate receives updateRecordingConfiguration & updateRecordingActive
+      await hb2.stop()
+      writeControllerState({ recordingActive: true, recordingAudioActive: true, homeKitCameraActive: true })
+      await startHb2({ enableHksv: true, hksvCameraIds: ['Front Doorbell'], hksvVideoProcessing: 'copy', hksvMotionTimeoutSecs: 20 })
+      await waitForLog(/\[Front Doorbell\] \[HKSV\] Recording configuration updated \(1920x1080x30, 2000kbps, fragment 4000ms\)/,
+        'HKSV configuration replayed to delegate')
+      await waitForLog(/\[Front Doorbell\] \[HKSV\] Recording active -> true/, 'HKSV active replayed to delegate')
+      const activeRef = await hap.find('Front Doorbell', T.CameraRecordingManagement, T.Active)
+      const recAudioRef = await hap.find('Front Doorbell', T.CameraRecordingManagement, T.RecordingAudioActive)
+      const statusActiveRef = await hap.find('Front Doorbell', T.MotionSensor, T.StatusActive)
+      assert.strictEqual((await hap.get(selRef)).value, selectedTlv, 'SelectedCameraRecordingConfiguration restored')
+      assert.strictEqual(Number((await hap.get(activeRef)).value), 1)
+      assert.strictEqual(Number((await hap.get(recAudioRef)).value), 1)
+      assert.strictEqual(Number((await hap.get(statusActiveRef)).value), 1)
+
+      // Clean shutdown timing check (proves no leaked HKSV timers/handles)
+      const stopT0 = Date.now()
+      assert.ok(await hb2.stop(), 'exited cleanly with HKSV active')
+      const hbMajor = Number(require(path.join(HB_PROJECT, 'node_modules', 'homebridge', 'package.json')).version.split('.')[0])
+      const limit = hbMajor >= 2 ? 3000 : 6500
+      assert.ok(Date.now() - stopT0 < limit, `HKSV shutdown took ${Date.now() - stopT0}ms (limit ${limit}ms)`)
+      assert.ok(!FATAL_PATTERNS.some((p) => p.test(hb2.log)), hb2.tail(80))
+
+      // Restart with HomeKitCameraActive = false -> MotionSensor.StatusActive becomes 0 and snapshots are rejected
+      writeControllerState({ homeKitCameraActive: false })
+      await startHb2({ enableHksv: true, hksvCameraIds: ['Front Doorbell'] })
+      const statusOffRef = await waitFor(() => hap.find('Front Doorbell', T.MotionSensor, T.StatusActive), { message: 'StatusActive ref' })
+      assert.strictEqual(Number((await hap.get(statusOffRef)).value), 0, 'MotionSensor StatusActive mirrored from HomeKitCameraActive=false')
+      const rejectedSnap = await hap.snapshot(doorbell.aid)
+      assert.strictEqual(rejectedSnap.status, 207, 'snapshot rejected when camera is Off')
+
+      // Disable HKSV again: services removed in place without re-registration
+      await hb2.stop()
+      await startHb2({ enableHksv: false })
+      assert.match(hb2.log, /Removing 0 accessories/)
+      assert.match(hb2.log, /Adding 0 accessories/)
+      const disabledDoorbell = await waitFor(async () => {
+        const acc = await getAcc('Front Doorbell')
+        return acc && !svcTypes(acc).includes(T.CameraRecordingManagement) && acc
+      }, { message: 'HKSV services removed' })
+      assert.strictEqual(disabledDoorbell.aid, beforeDoorbell.aid, 'same accessory after disabling HKSV')
+      assert.ok(!svcTypes(disabledDoorbell).includes(T.CameraOperatingMode))
+      assert.ok(!svcTypes(disabledDoorbell).includes(T.DataStreamTransportManagement))
+      assert.ok(svcTypes(disabledDoorbell).includes(T.CameraRTPStreamManagement) && svcTypes(disabledDoorbell).includes(T.MotionSensor))
+      hb2.assertAlive()
+      assert.ok(!FATAL_PATTERNS.some((p) => p.test(hb2.log)), hb2.tail(80))
+    })
   })
 })

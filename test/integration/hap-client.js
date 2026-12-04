@@ -18,6 +18,11 @@ const T = {
   Battery: '96', BatteryLevel: '68', StatusLowBattery: '79',
   Doorbell: '121', ProgrammableSwitchEvent: '73',
   CameraRTPStreamManagement: '110', SetupEndpoints: '118', SelectedRTPStreamConfiguration: '117', StreamingStatus: '120',
+  CameraRecordingManagement: '204', CameraOperatingMode: '21A', DataStreamTransportManagement: '129',
+  Active: 'B0', StatusActive: '75',
+  SupportedCameraRecordingConfiguration: '205', SupportedVideoRecordingConfiguration: '206',
+  SupportedAudioRecordingConfiguration: '207', SelectedCameraRecordingConfiguration: '209',
+  RecordingAudioActive: '226', HomeKitCameraActive: '21B', EventSnapshotsActive: '223', PeriodicSnapshotsActive: '225',
 }
 
 /** Minimal TLV8 (HAP) encoder: tlv(type, value, type, value, ...); values are Buffers, strings or nested tlv() output. */
@@ -102,6 +107,7 @@ class HapClient {
       const services = acc.services.map((s) => ({
         iid: s.iid,
         type: shortType(s.type),
+        linked: s.linked || [],
         characteristics: s.characteristics.map((c) => ({ ...c, type: shortType(c.type) })),
       }))
       const info = services.find((s) => s.type === T.AccessoryInformation)

@@ -117,6 +117,50 @@
             { "title": "HD", "enum": ["hd"] }
           ]
         },
+        "enableHksv": {
+          "title": "Enable HomeKit Secure Video (experimental)",
+          "description": "Adds HomeKit Secure Video recording support to cameras (requires Homebridge 1.4+, an Apple Home Hub, and an eligible iCloud+ plan). Off by default. Uses on-demand recording when Vivint reports camera motion (no continuous prebuffer). Toggling this keeps existing camera accessories, rooms, and automations.",
+          "type": "boolean",
+          "default": false
+        },
+        "hksvCameraIds": {
+          "title": "HomeKit Secure Video cameras (optional filter)",
+          "description": "Only used when HomeKit Secure Video is enabled. Leave empty to enable HKSV on all cameras, or add specific camera names or IDs (listed in the startup log) to enable HKSV on selected cameras first.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "title": "Camera name or ID",
+            "type": "string"
+          }
+        },
+        "hksvVideoProcessing": {
+          "title": "HomeKit Secure Video encoding",
+          "description": "Only used when HomeKit Secure Video is enabled. 'Pass through' copies the camera's H.264 video unchanged (low CPU). 'Transcode' re-encodes with libx264 at the resolution, bitrate, and 4-second keyframe interval HomeKit requests (higher CPU, try this if recordings fail or time out).",
+          "type": "string",
+          "default": "copy",
+          "oneOf": [
+            { "title": "Pass through (default)", "enum": ["copy"] },
+            { "title": "Transcode (libx264)", "enum": ["transcode"] }
+          ]
+        },
+        "hksvStream": {
+          "title": "HomeKit Secure Video stream",
+          "description": "Only used when HomeKit Secure Video is enabled. Which camera RTSP stream HKSV records from. HD is recommended for Apple Home object and face detection; cameras without an SD stream fall back to HD.",
+          "type": "string",
+          "default": "hd",
+          "oneOf": [
+            { "title": "HD (default)", "enum": ["hd"] },
+            { "title": "Standard definition", "enum": ["sd"] }
+          ]
+        },
+        "hksvMotionTimeoutSecs": {
+          "title": "HomeKit Secure Video motion duration (seconds)",
+          "description": "Only used when HomeKit Secure Video is enabled. How long camera motion stays active after each Vivint motion event (5 to 120 seconds; default 15). Repeated motion events extend the window, up to a 3-minute safety limit.",
+          "type": "integer",
+          "default": 15,
+          "minimum": 5,
+          "maximum": 120
+        },
         "showCameraConfig": {
           "title": "Show camera config",
           "description": "Prints a homebridge-camera-ffmpeg configuration for every camera in the log. It includes each camera's RTSP URL with the panel login and password, so treat that log output like a password and turn this off again after copying what you need.",
