@@ -1,4 +1,4 @@
-## Unreleased
+## 2.0.0-beta.2 (2026-12-04)
 ### Changes
 - Added experimental opt-in HomeKit Secure Video (HKSV) recording support for cameras and doorbells (`enableHksv`, off by default, with optional `hksvCameraIds` filter, `hksvVideoProcessing` `copy`/`transcode`, `hksvStream` `hd`/`sd`, and `hksvMotionTimeoutSecs`). Uses on-demand fMP4 recording triggered by Vivint motion events and updates camera accessories in place without re-creating them (#63).
 - The `showCameraConfig` setting's description now warns that its log output includes each camera's RTSP URL with the panel login and password.
