@@ -3,14 +3,24 @@ import '@homebridge/plugin-ui-utils/ui.interface'
 
 const { homebridge } = window
 
+export type AuthMethod = 'legacy' | 'oauth'
+
 export default function TokenForm({
+  initialAuthMethod = 'legacy',
   onRefreshToken,
 }: {
-  onRefreshToken(token: string): any
+  initialAuthMethod?: AuthMethod
+  onRefreshToken(token: string, authMethod: AuthMethod): any
 }) {
   const [loading, setLoading] = useState(false),
     [loginInfo, setLoginInfo] = useState<
-      { email: string; password: string; codePrompt: string } | undefined
+      | {
+          email: string
+          password: string
+          authMethod: AuthMethod
+          codePrompt: string
+        }
+      | undefined
     >()
 
   useEffect(() => {
@@ -46,13 +56,17 @@ export default function TokenForm({
         setLoading(true)
 
         try {
-          const { refreshToken } = await homebridge.request('/token', {
-            email: loginInfo.email,
-            password: loginInfo.password,
-            code,
-          })
+          const { refreshToken, authMethod } = await homebridge.request(
+            '/token',
+            {
+              email: loginInfo.email,
+              password: loginInfo.password,
+              authMethod: loginInfo.authMethod,
+              code,
+            }
+          )
 
-          onRefreshToken(refreshToken)
+          onRefreshToken(refreshToken, authMethod || loginInfo.authMethod)
         } catch (e: any) {
           // eslint-disable-next-line no-console
           console.error(e)
@@ -69,6 +83,25 @@ export default function TokenForm({
           schema: {
             type: 'object',
             properties: {
+              authMethod: {
+                title: 'Authentication Method',
+                type: 'string',
+                default: initialAuthMethod,
+                required: true,
+                description:
+                  'Choose OAuth to control garage doors and to use authenticator-app 2FA.',
+                oneOf: [
+                  {
+                    title: 'Legacy session cookie (default)',
+                    enum: ['legacy'],
+                  },
+                  {
+                    title:
+                      'OAuth (required for garage doors & authenticator-app 2FA)',
+                    enum: ['oauth'],
+                  },
+                ],
+              },
               email: {
                 title: 'Email',
                 type: 'string',
@@ -88,11 +121,13 @@ export default function TokenForm({
             },
           },
         },
-        {},
+        { authMethod: initialAuthMethod },
         'Log In'
       )
 
-      form.onSubmit(async ({ email, password }) => {
+      form.onSubmit(async ({ email, password, authMethod }) => {
+        const selectedMethod: AuthMethod =
+          authMethod === 'oauth' ? 'oauth' : 'legacy'
         setLoading(true)
         await new Promise((r) => setTimeout(r, 1000))
 
@@ -100,15 +135,22 @@ export default function TokenForm({
           const response = (await homebridge.request('/send-code', {
             email,
             password,
-          })) as { codePrompt: string } | { refreshToken: string }
+            authMethod: selectedMethod,
+          })) as
+            | { codePrompt: string; authMethod?: AuthMethod }
+            | { refreshToken: string; authMethod?: AuthMethod }
 
           if ('refreshToken' in response) {
             // didn't need 2fa, return token without asking for code
-            onRefreshToken(response.refreshToken)
+            onRefreshToken(
+              response.refreshToken,
+              response.authMethod || selectedMethod
+            )
           } else {
             setLoginInfo({
               email,
               password,
+              authMethod: response.authMethod || selectedMethod,
               codePrompt: response.codePrompt,
             })
           }
@@ -121,7 +163,7 @@ export default function TokenForm({
         }
       })
     }
-  }, [onRefreshToken, loginInfo])
+  }, [onRefreshToken, loginInfo, initialAuthMethod])
 
   return <h4 className="text-center primary-text mb-3">Link Vivint Account</h4>
 }

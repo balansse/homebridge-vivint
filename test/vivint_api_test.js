@@ -1,24 +1,19 @@
 const assert = require('assert')
+const fs = require('fs')
+const os = require('os')
+const path = require('path')
 const http = require('../lib/http.js')
+const VivintApiModule = require('../lib/vivint_api.js')
+const { VivintGrpcError, GRPC_STATUS } = require('../lib/vivint_grpc.js')
 
-// Swap lib/http.js's httpRequest for a scripted fake before vivint_api.js captures it
-const realHttpRequest = http.httpRequest
 let script = []
 let calls = []
-http.httpRequest = async (opts) => {
-  calls.push(opts)
-  const next = script.shift()
-  if (!next) throw new Error(`unexpected request ${opts.url}`)
-  if (next instanceof Error) throw next
-  return {
-    status: next.status || 200,
-    headers: next.headers || {},
-    body: JSON.stringify(next.body || {}),
-    json() { return next.body || {} },
-  }
+
+function makeJwt(expOffsetSec) {
+  const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url')
+  const body = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + expOffsetSec })).toString('base64url')
+  return `${header}.${body}.sig`
 }
-delete require.cache[require.resolve('../lib/vivint_api.js')]
-const VivintApiModule = require('../lib/vivint_api.js')
 
 const logs = []
 const log = Object.assign((...a) => logs.push(['info', a.join(' ')]), {
@@ -33,16 +28,37 @@ const apiError = (status) => new http.VivintApiError(`GET /api/authuser failed: 
 
 describe('VivintApi', function () {
   let VivintApi
+  let realHttpRequest
 
   beforeEach(() => {
+    realHttpRequest = http.httpRequest
     script = []
     calls = []
     logs.length = 0
+    http.httpRequest = async (opts) => {
+      calls.push(opts)
+      const next = script.shift()
+      if (!next) throw new Error(`unexpected request ${opts.url}`)
+      if (next instanceof Error) throw next
+      const status = next.status || 200
+      const headers = { ...(next.headers || {}) }
+      const bodyStr = typeof next.body === 'string' ? next.body : JSON.stringify(next.body || {})
+      if (typeof next.body !== 'string' && !headers['content-type']) headers['content-type'] = 'application/json'
+      if (opts.throwOnError !== false && (status < 200 || status >= 300)) {
+        throw new http.VivintApiError(`${opts.method || 'GET'} ${new URL(opts.url).pathname} failed: HTTP ${status}`, { status })
+      }
+      return {
+        status,
+        headers,
+        body: bodyStr,
+        json() { return bodyStr.length ? JSON.parse(bodyStr) : undefined },
+      }
+    }
     VivintApi = VivintApiModule({}, log)
     VivintApi.retryDelayMs = 5
   })
 
-  after(() => { http.httpRequest = realHttpRequest })
+  afterEach(() => { http.httpRequest = realHttpRequest })
 
   describe('.doAuth', function () {
     it('uses the refresh token and adopts a rotated session cookie', async function () {
@@ -204,6 +220,143 @@ describe('VivintApi', function () {
       assert.strictEqual(typeof put.body, 'string')
       assert.deepStrictEqual(JSON.parse(put.body), { _id: 24, s: true })
       assert.strictEqual(put.headers.Cookie, 's=one')
+    })
+  })
+
+  describe('authMethod: "oauth"', function () {
+    const systemInfo = { body: { system: { panid: 13, pnlctx: { ts: 't' }, par: [{ parid: 1, d: [] }] } } }
+    const panelLogin = { body: { n: 'u', pswd: 'p' } }
+    const tokenOk = (accessToken, refreshToken, expOffsetSec = 3600) => ({
+      status: 200,
+      body: { access_token: accessToken, id_token: makeJwt(expOffsetSec), refresh_token: refreshToken, expires_in: expOffsetSec },
+    })
+
+    let tmp
+    beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hbv-oauth-api-')) })
+    afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }) })
+
+    it('rejects a legacy s=... cookie immediately with VivintConfigError', async function () {
+      VivintApi = VivintApiModule({ authMethod: 'oauth' }, log, { storagePath: tmp })
+      await assert.rejects(VivintApi.login({ refreshToken: 's=legacy-cookie' }), (err) => {
+        assert.ok(err instanceof VivintApiModule.VivintConfigError)
+        assert.match(err.message, /legacy session cookie/)
+        return true
+      })
+      assert.strictEqual(calls.length, 0)
+    })
+
+    it('exchanges the OAuth refresh token, persists rotation, and uses Bearer auth', async function () {
+      VivintApi = VivintApiModule({ authMethod: 'oauth' }, log, { storagePath: tmp })
+      script = [tokenOk('AT_1', 'RT_2'), authOk(), systemInfo, panelLogin, { status: 200 }]
+      const api = await VivintApi.login({ refreshToken: 'RT_1' })
+
+      assert.strictEqual(api.isOAuth, true)
+      assert.strictEqual(api.accessToken, 'AT_1')
+      assert.strictEqual(api.refreshToken, 'RT_2')
+      assert.strictEqual(calls[0].url, 'https://id.vivint.com/oauth2/token?client_id=ios')
+      assert.strictEqual(new URLSearchParams(calls[0].body).get('refresh_token'), 'RT_1')
+      assert.strictEqual(calls[1].headers.Authorization, 'Bearer AT_1')
+      assert.strictEqual(calls[1].headers.Cookie, undefined)
+      assert.strictEqual(calls[2].headers.Authorization, 'Bearer AT_1')
+      assert.strictEqual(calls[3].headers.Authorization, 'Bearer AT_1')
+
+      await api.setLockState(24, true)
+      assert.strictEqual(calls[4].headers.Authorization, 'Bearer AT_1')
+      assert.strictEqual(calls[4].headers.Cookie, undefined)
+
+      // Restart with the original config refreshToken loads the persisted RT_2 instead of reusing RT_1
+      const VivintApi2 = VivintApiModule({ authMethod: 'oauth' }, log, { storagePath: tmp })
+      script = [tokenOk('AT_2', 'RT_3'), authOk(), systemInfo, panelLogin]
+      const api2 = await VivintApi2.login({ refreshToken: 'RT_1' })
+      assert.strictEqual(new URLSearchParams(calls[5].body).get('refresh_token'), 'RT_2')
+      assert.strictEqual(api2.refreshToken, 'RT_3')
+    })
+
+    it('fails fast with VivintAuthError on invalid_grant (HTTP 400) without retrying', async function () {
+      VivintApi = VivintApiModule({ authMethod: 'oauth' }, log, { storagePath: tmp })
+      VivintApi.retryDelayMs = 5
+      script = [{ status: 400, body: { error: 'invalid_grant', error_description: 'already used' } }]
+      await assert.rejects(VivintApi.login({ refreshToken: 'RT_USED' }), (err) => {
+        assert.ok(err instanceof VivintApiModule.VivintAuthError)
+        assert.match(err.message, /invalid_grant: already used/)
+        return true
+      })
+      assert.strictEqual(calls.length, 1)
+    })
+
+    it('retries transient 403/503 errors on /oauth2/token during login', async function () {
+      VivintApi = VivintApiModule({ authMethod: 'oauth' }, log, { storagePath: tmp })
+      VivintApi.retryDelayMs = 5
+      script = [{ status: 403, body: 'error code: 1020' }, { status: 503, body: {} }, tokenOk('AT_1', 'RT_2'), authOk(), systemInfo, panelLogin]
+      const api = await VivintApi.login({ refreshToken: 'RT_1' })
+      assert.strictEqual(api.accessToken, 'AT_1')
+      assert.ok(logs.some(([l, m]) => l === 'error' && m.includes('Cloudflare blocked')))
+    })
+
+    it('serializes concurrent renew() calls and skips refresh while JWT is still valid', async function () {
+      VivintApi = VivintApiModule({ authMethod: 'oauth' }, log, { storagePath: tmp })
+      script = [tokenOk('AT_1', 'RT_2', 3600), authOk(), systemInfo, panelLogin]
+      const api = await VivintApi.login({ refreshToken: 'RT_1' })
+
+      // Still valid -> renew() only calls authuser, no token burn
+      script = [authOk()]
+      await Promise.all([api.renew(), api.renew()])
+      assert.strictEqual(calls.length, 5, 'only one authuser call, zero /oauth2/token calls')
+      assert.strictEqual(calls[4].url, 'https://www.vivintsky.com/api/authuser')
+
+      // Expire local JWT -> concurrent renew() refreshes /oauth2/token ONCE
+      api.oauthTokens = { ...api.oauthTokens, id_token: makeJwt(-60) }
+      api.creds.oauthTokens = api.oauthTokens
+      script = [tokenOk('AT_2', 'RT_3', 3600), authOk()]
+      await Promise.all([api.renew(), api.renew()])
+      const tokenCalls = calls.filter((c) => c.url.includes('/oauth2/token'))
+      assert.strictEqual(tokenCalls.length, 2, 'exactly one new /oauth2/token call')
+      assert.strictEqual(new URLSearchParams(tokenCalls[1].body).get('refresh_token'), 'RT_2')
+      assert.strictEqual(api.accessToken, 'AT_2')
+      assert.strictEqual(api.refreshToken, 'RT_3')
+    })
+
+    it('recovers from HTTP 401 on renewSystemInfo by forcing a single token refresh', async function () {
+      VivintApi = VivintApiModule({ authMethod: 'oauth' }, log, { storagePath: tmp })
+      script = [tokenOk('AT_1', 'RT_2'), authOk(), systemInfo, panelLogin]
+      const api = await VivintApi.login({ refreshToken: 'RT_1' })
+
+      script = [{ status: 401, body: { msg: 'expired' } }, tokenOk('AT_2', 'RT_3'), authOk(), systemInfo]
+      await api.renewSystemInfo()
+      assert.strictEqual(api.accessToken, 'AT_2')
+      assert.strictEqual(calls[calls.length - 1].headers.Authorization, 'Bearer AT_2')
+    })
+
+    it('calls garage gRPC with Bearer token and retries once on UNAUTHENTICATED', async function () {
+      const grpcCalls = []
+      let failUnauthOnce = true
+      const grpcCall = async (opts) => {
+        grpcCalls.push(opts)
+        if (opts.method === 'OpenGarageDoor' && failUnauthOnce) {
+          failUnauthOnce = false
+          throw new VivintGrpcError('OpenGarageDoor', GRPC_STATUS.UNAUTHENTICATED, 'token revoked')
+        }
+        if (opts.method === 'GetAllGarageDoors') {
+          return { garage_doors: [{ vendor_device_id: 'urn:vivint:myq:13:30', name: 'Garage' }] }
+        }
+        return {}
+      }
+
+      VivintApi = VivintApiModule({ authMethod: 'oauth' }, log, { storagePath: tmp, grpcCall })
+      script = [tokenOk('AT_1', 'RT_2'), authOk(), systemInfo, panelLogin]
+      const api = await VivintApi.login({ refreshToken: 'RT_1' })
+
+      const doors = await api.getGarageDoors()
+      assert.strictEqual(doors.length, 1)
+      assert.strictEqual(grpcCalls[0].method, 'GetAllGarageDoors')
+      assert.strictEqual(grpcCalls[0].accessToken, 'AT_1')
+      assert.strictEqual(grpcCalls[0].systemId, 13)
+
+      script = [tokenOk('AT_2', 'RT_3'), authOk()]
+      await api.openGarageDoor('urn:vivint:myq:13:30')
+      assert.strictEqual(grpcCalls.length, 3)
+      assert.strictEqual(grpcCalls[1].accessToken, 'AT_1')
+      assert.strictEqual(grpcCalls[2].accessToken, 'AT_2')
     })
   })
 })

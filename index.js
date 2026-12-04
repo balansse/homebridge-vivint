@@ -64,7 +64,8 @@ module.exports = function (homebridge) {
 
       let config_apiLoginRefreshSecs = config.apiLoginRefreshSecs || 1200 // once per 20 minutes default
 
-      let VivintApi = VivintApiModule(config, log)
+      const storagePath = api && api.user && typeof api.user.storagePath === 'function' ? api.user.storagePath() : null
+      let VivintApi = VivintApiModule(config, log, { storagePath })
       // Shared by every attempt: a login stores the rotated refresh token here
       const creds = {refreshToken: config.refreshToken}
       // Start logging in right away; bootstrapping waits until cached accessories are restored.

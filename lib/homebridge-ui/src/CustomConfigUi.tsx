@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import '@homebridge/plugin-ui-utils/ui.interface'
-import TokenForm from './TokenForm'
+import TokenForm, { AuthMethod } from './TokenForm'
 const { homebridge } = window
 
 function getConfigs() {
@@ -9,6 +9,8 @@ function getConfigs() {
 
 export default function CustomConfigUi() {
   const [showTokenForm, setShowTokenForm] = useState(false)
+  const [initialAuthMethod, setInitialAuthMethod] =
+    useState<AuthMethod>('legacy')
 
   useEffect(() => {
     if (showTokenForm) {
@@ -21,27 +23,45 @@ export default function CustomConfigUi() {
   useEffect(() => {
     getConfigs().then((configs) => {
       const needToken = !configs[0]?.refreshToken
+      setInitialAuthMethod(
+        configs[0]?.authMethod === 'oauth' ? 'oauth' : 'legacy'
+      )
       setShowTokenForm(needToken)
     })
   }, [])
 
-  async function onRefreshToken(refreshToken: string) {
-    const [config, ...otherConfigs] = await getConfigs()
-    await homebridge.updatePluginConfig([
-      { ...config, refreshToken },
-      ...otherConfigs,
-    ])
-    homebridge.toast.success('Refresh Token Updated', 'Vivint Login Successful')
-    setShowTokenForm(false)
+  const onRefreshToken = useCallback(
+    async (refreshToken: string, authMethod: AuthMethod) => {
+      const [config, ...otherConfigs] = await getConfigs()
+      await homebridge.updatePluginConfig([
+        { ...config, authMethod, refreshToken },
+        ...otherConfigs,
+      ])
+      setInitialAuthMethod(authMethod)
+      homebridge.toast.success(
+        'Refresh Token Updated',
+        'Vivint Login Successful'
+      )
+      setShowTokenForm(false)
+    },
+    []
+  )
+
+  async function openTokenForm() {
+    const configs = await getConfigs()
+    setInitialAuthMethod(
+      configs[0]?.authMethod === 'oauth' ? 'oauth' : 'legacy'
+    )
+    setShowTokenForm(true)
   }
 
   return showTokenForm ? (
-    <TokenForm onRefreshToken={onRefreshToken}></TokenForm>
+    <TokenForm
+      initialAuthMethod={initialAuthMethod}
+      onRefreshToken={onRefreshToken}
+    ></TokenForm>
   ) : (
-    <button
-      className="btn btn-link m-0 p-0"
-      onClick={() => setShowTokenForm(true)}
-    >
+    <button className="btn btn-link m-0 p-0" onClick={openTokenForm}>
       <i className="fa fa-redo mr-2"></i>
       Generate New Refresh Token
     </button>

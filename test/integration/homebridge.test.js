@@ -11,7 +11,8 @@ const net = require('net')
 const os = require('os')
 const path = require('path')
 
-const { MockVivint, SENTINELS, PANEL_ID, PARTITION_ID, SECOND_PANEL_ID, SECOND_PARTITION_ID, SNAPSHOT_TS } = require('./mock-vivint')
+const grpc = require('@grpc/grpc-js')
+const { MockVivint, MockVivintGrpc, SENTINELS, PANEL_ID, PARTITION_ID, SECOND_PANEL_ID, SECOND_PARTITION_ID, SNAPSHOT_TS } = require('./mock-vivint')
 const { HapClient, T, tlv, tlvDecode, u8, u16, u32, f32 } = require('./hap-client')
 
 const HB_PROJECT = process.env.HB_PROJECT
@@ -52,14 +53,14 @@ function makeCert(dir) {
   cp.execFileSync('openssl', [
     'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2',
     '-keyout', key, '-out', cert, '-subj', '/CN=www.vivintsky.com',
-    '-addext', 'subjectAltName=DNS:www.vivintsky.com,DNS:ps.pndsn.com,DNS:*.pndsn.com,DNS:*.pubnub.com',
+    '-addext', 'subjectAltName=DNS:www.vivintsky.com,DNS:id.vivint.com,DNS:grpc.vivintsky.com,DNS:ps.pndsn.com,DNS:*.pndsn.com,DNS:*.pubnub.com',
     '-addext', 'basicConstraints=critical,CA:TRUE',
   ], { stdio: 'ignore' })
   return { key, cert }
 }
 
 class HomebridgeProcess {
-  constructor({ storage, hapPort, mockPort, certPath, platformConfig }) {
+  constructor({ storage, hapPort, mockPort, grpcMockPort, certPath, platformConfig }) {
     this.storage = storage
     this.accessoriesSnapshot = null
     this.hapPort = hapPort
@@ -74,6 +75,7 @@ class HomebridgeProcess {
       NODE_OPTIONS: `--require ${path.join(__dirname, 'preload.js')}`,
       NODE_EXTRA_CA_CERTS: certPath,
       VIVINT_MOCK_PORT: String(mockPort),
+      ...(grpcMockPort ? { VIVINT_GRPC_MOCK_PORT: String(grpcMockPort) } : {}),
     }
   }
 
@@ -258,6 +260,16 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
       assert.strictEqual(res.status, 0)
       const put = await waitFor(() => lastPut('/door/30'), { message: 'garage PUT' })
       assert.deepStrictEqual(JSON.parse(put.body), { _id: 30, s: 4 })
+    })
+
+    it('hints about OAuth when the legacy garage door endpoint returns HTTP 500 (#186)', async function () {
+      const logStart = hb.log.length
+      mock.override((r) => r.method === 'PUT' && r.path.endsWith('/door/30'), { status: 500, body: { msg: 'retired' } })
+      const ref = await hap.find('Garage', T.GarageDoorOpener, T.TargetDoorState)
+      const res = await hap.set(ref, 1)
+      assert.notStrictEqual(res.status, 0)
+      await waitFor(() => /Switch 'authMethod' to 'oauth'/.test(hb.log.slice(logStart)), { timeout: 5000, message: 'OAuth garage hint' })
+      hb.assertAlive()
     })
 
     it('arms the panel away', async function () {
@@ -1073,6 +1085,158 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
       assert.ok(svcTypes(disabledDoorbell).includes(T.CameraRTPStreamManagement) && svcTypes(disabledDoorbell).includes(T.MotionSensor))
       hb2.assertAlive()
       assert.ok(!FATAL_PATTERNS.some((p) => p.test(hb2.log)), hb2.tail(80))
+    })
+  })
+
+  describe('OAuth + gRPC garage doors (#186, #163)', function () {
+    let grpcMock, grpcMockPort, oauthStorage, oauthHapPort, oauthHap, hbOAuth
+
+    before(async function () {
+      grpcMock = new MockVivintGrpc({
+        cert: fs.readFileSync(certs.cert),
+        key: fs.readFileSync(certs.key),
+        mockVivint: mock,
+      })
+      grpcMockPort = await grpcMock.start()
+      oauthStorage = path.join(tmp, 'oauth-storage')
+      fs.mkdirSync(oauthStorage)
+      oauthHapPort = await freePort()
+      oauthHap = new HapClient(oauthHapPort, PIN)
+    })
+
+    afterEach(async function () {
+      grpcMock.clearOverrides()
+      mock.clearOverrides()
+      if (hbOAuth && this.currentTest.state === 'failed') {
+        console.log('---- OAuth Homebridge log tail ----\n' + hbOAuth.tail(120))
+      }
+    })
+
+    after(async function () {
+      if (hbOAuth) await hbOAuth.stop().catch(() => {})
+      if (grpcMock) await grpcMock.stop()
+    })
+
+    it('authenticates with OAuth, persists rotated refresh token, and opens/closes garage door via TLS gRPC', async function () {
+      hbOAuth = new HomebridgeProcess({
+        storage: oauthStorage,
+        hapPort: oauthHapPort,
+        mockPort,
+        grpcMockPort,
+        certPath: certs.cert,
+        platformConfig: { authMethod: 'oauth', refreshToken: SENTINELS.oauthRefreshToken },
+      })
+      hbOAuth.start()
+
+      await waitFor(async () => {
+        hbOAuth.assertAlive()
+        const accs = await oauthHap.accessories()
+        return accs.some((a) => a.name === 'Garage') && accs
+      }, { timeout: 60000, message: 'OAuth accessories published' })
+
+      // Persisted token file exists with 0600 permissions and holds the rotated refresh token
+      const tokenFile = path.join(oauthStorage, 'vivint-oauth-token.json')
+      assert.ok(fs.existsSync(tokenFile), 'vivint-oauth-token.json written')
+      assert.strictEqual(fs.statSync(tokenFile).mode & 0o777, 0o600)
+      const persisted = JSON.parse(fs.readFileSync(tokenFile, 'utf8'))
+      assert.notStrictEqual(persisted.refreshToken, SENTINELS.oauthRefreshToken, 'refresh token rotated')
+      assert.match(persisted.refreshToken, /^ory_rt_SENTINEL_OAUTH_REFRESH_\d+$/)
+
+      // REST calls used Authorization: Bearer (not Cookie)
+      const bearerAuth = mock.vivintRequests((r) => r.path === '/api/authuser' && /^Bearer SENTINEL_OAUTH_ACCESS_/.test(r.headers.authorization || ''))
+      assert.ok(bearerAuth.length >= 1, 'authuser called with Bearer token')
+
+      // Lock command uses Authorization: Bearer
+      const lockRef = await oauthHap.find('Front Door', T.LockMechanism, T.LockTargetState)
+      assert.strictEqual((await oauthHap.set(lockRef, 0)).status, 0)
+      const lockPut = mock.vivintRequests((r) => r.method === 'PUT' && r.path.endsWith('/locks/24')).pop()
+      assert.match(lockPut.headers.authorization || '', /^Bearer SENTINEL_OAUTH_ACCESS_/)
+      assert.strictEqual(lockPut.headers.cookie, undefined)
+
+      // Open & close garage door -> goes through real TLS gRPC (NOT REST PUT .../door/30)
+      const doorPutsBefore = mock.vivintRequests((r) => r.method === 'PUT' && r.path.endsWith('/door/30')).length
+      const garageRef = await oauthHap.find('Garage', T.GarageDoorOpener, T.TargetDoorState)
+      assert.strictEqual((await oauthHap.set(garageRef, 0)).status, 0)
+      assert.strictEqual((await oauthHap.set(garageRef, 1)).status, 0)
+
+      assert.strictEqual(mock.vivintRequests((r) => r.method === 'PUT' && r.path.endsWith('/door/30')).length, doorPutsBefore, 'REST door endpoint not called')
+      assert.deepStrictEqual(grpcMock.calls.map((c) => c.method), ['GetAllGarageDoors', 'OpenGarageDoor', 'CloseGarageDoor'])
+      assert.strictEqual(grpcMock.calls[0].request.system_id, String(PANEL_ID))
+      assert.strictEqual(grpcMock.calls[0].metadata['x-viv-system-id'], String(PANEL_ID))
+      assert.match(grpcMock.calls[0].metadata.authorization, /^Bearer SENTINEL_OAUTH_ACCESS_/)
+      assert.strictEqual(grpcMock.calls[1].request.vendor_device_id, `urn:vivint:myq:${PANEL_ID}:30`)
+      assert.strictEqual(grpcMock.calls[2].request.vendor_device_id, `urn:vivint:myq:${PANEL_ID}:30`)
+
+      // Non-UNIMPLEMENTED gRPC error does NOT fall back to REST and reports error to HomeKit
+      grpcMock.override('OpenGarageDoor', { code: grpc.status.PERMISSION_DENIED, details: 'remote open blocked' })
+      const denied = await oauthHap.set(garageRef, 0)
+      assert.notStrictEqual(denied.status, 0, 'PERMISSION_DENIED surfaced to HomeKit')
+      assert.strictEqual(mock.vivintRequests((r) => r.method === 'PUT' && r.path.endsWith('/door/30')).length, doorPutsBefore, 'no REST fallback on PERMISSION_DENIED')
+
+      // UNIMPLEMENTED falls back to REST PUT .../door/30
+      grpcMock.override('CloseGarageDoor', { code: grpc.status.UNIMPLEMENTED, details: 'not implemented' })
+      assert.strictEqual((await oauthHap.set(garageRef, 1)).status, 0)
+      assert.strictEqual(mock.vivintRequests((r) => r.method === 'PUT' && r.path.endsWith('/door/30')).length, doorPutsBefore + 1, 'REST fallback on UNIMPLEMENTED')
+
+      // UNAUTHENTICATED triggers a single OAuth refresh and retries the gRPC call transparently
+      const tokenCallsBefore = mock.oauthRequests((r) => r.path === '/oauth2/token').length
+      grpcMock.override('OpenGarageDoor', { code: grpc.status.UNAUTHENTICATED, details: 'token revoked' })
+      assert.strictEqual((await oauthHap.set(garageRef, 0)).status, 0)
+      assert.strictEqual(mock.oauthRequests((r) => r.path === '/oauth2/token').length, tokenCallsBefore + 1, 'refreshed once on UNAUTHENTICATED')
+
+      // Never leaked OAuth secrets and made no unexpected outbound TLS connections
+      assert.ok(!hbOAuth.log.includes(SENTINELS.oauthRefreshToken), 'initial OAuth refresh token not logged')
+      assert.ok(!hbOAuth.log.includes(SENTINELS.oauthAccessPrefix), 'OAuth access token not logged')
+      assert.ok(!hbOAuth.log.includes('ory_rt_SENTINEL_OAUTH_REFRESH_'), 'rotated OAuth refresh token not logged')
+      assert.ok(!hbOAuth.log.includes('[integration-preload] unexpected outbound'), 'no unexpected outbound TLS')
+      assert.ok(!FATAL_PATTERNS.some((p) => p.test(hbOAuth.log)), hbOAuth.tail(80))
+
+      // Clean shutdown timing check proves gRPC channels were closed with no leaked handles
+      const t0 = Date.now()
+      assert.ok(await hbOAuth.stop(), 'OAuth Homebridge exited cleanly')
+      const hbMajor = Number(require(path.join(HB_PROJECT, 'node_modules', 'homebridge', 'package.json')).version.split('.')[0])
+      const limit = hbMajor >= 2 ? 3000 : 6500
+      assert.ok(Date.now() - t0 < limit, `OAuth shutdown took ${Date.now() - t0}ms (limit ${limit}ms on Homebridge ${hbMajor}.x)`)
+    })
+
+    it('restarts using the persisted rotated refresh token without reusing the consumed config seed', async function () {
+      // config.json still has the original (now-consumed!) SENTINELS.oauthRefreshToken; reusing it would 400 invalid_grant
+      const grpcBefore = grpcMock.calls.length
+      hbOAuth = new HomebridgeProcess({
+        storage: oauthStorage,
+        hapPort: oauthHapPort,
+        mockPort,
+        grpcMockPort,
+        certPath: certs.cert,
+        platformConfig: { authMethod: 'oauth', refreshToken: SENTINELS.oauthRefreshToken },
+      })
+      hbOAuth.start()
+
+      await waitFor(() => /Adding 0 accessories/.test(hbOAuth.log), { timeout: 60000, message: 'OAuth restart bootstrap' })
+      const garageRef = await oauthHap.find('Garage', T.GarageDoorOpener, T.TargetDoorState)
+      assert.strictEqual((await oauthHap.set(garageRef, 0)).status, 0)
+      assert.deepStrictEqual(grpcMock.calls.slice(grpcBefore).map((c) => c.method), ['GetAllGarageDoors', 'OpenGarageDoor'])
+      assert.ok(!FATAL_PATTERNS.some((p) => p.test(hbOAuth.log)), hbOAuth.tail(80))
+      await hbOAuth.stop()
+    })
+
+    it('reports a legacy s=... cookie mismatch clearly when authMethod is oauth', async function () {
+      hbOAuth = new HomebridgeProcess({
+        storage: oauthStorage,
+        hapPort: oauthHapPort,
+        mockPort,
+        grpcMockPort,
+        certPath: certs.cert,
+        platformConfig: { authMethod: 'oauth', refreshToken: SENTINELS.refreshToken },
+      })
+      hbOAuth.start()
+
+      await waitFor(() => /authMethod is set to 'oauth', but refreshToken looks like a legacy session cookie/.test(hbOAuth.log),
+        { timeout: 60000, message: 'legacy cookie mismatch error' })
+      await sleep(1000)
+      assert.doesNotMatch(hbOAuth.log, /Retrying in/, 'config mismatch is not retried')
+      hbOAuth.assertAlive()
+      await hbOAuth.stop()
     })
   })
 })

@@ -16,7 +16,7 @@ function makeCert(dir) {
   const key = path.join(dir, 'key.pem')
   const cert = path.join(dir, 'cert.pem')
   cp.execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-keyout', key, '-out', cert,
-    '-subj', '/CN=www.vivintsky.com', '-addext', 'subjectAltName=DNS:www.vivintsky.com',
+    '-subj', '/CN=www.vivintsky.com', '-addext', 'subjectAltName=DNS:www.vivintsky.com,DNS:id.vivint.com',
     '-addext', 'basicConstraints=critical,CA:TRUE'], { stdio: 'ignore' })
   return { key, cert }
 }
@@ -117,9 +117,68 @@ function makeCert(dir) {
     assert.strictEqual(ok.data.refreshToken, SENTINELS.loginCookie)
   })
 
-  it('never logs the password, 2FA code or session cookie', function () {
-    for (const secret of [SENTINELS.userPassword, SENTINELS.mfaCode, SENTINELS.loginCookie, 'SENTINEL_LOGIN_COOKIE', SENTINELS.rotatedToken]) {
-      assert.ok(!output.includes(secret), `UI server output contains ${secret}:\n${output}`)
-    }
+  describe('OAuth PKCE login (#163, #186)', function () {
+    afterEach(() => mock.clearOverrides())
+
+    it('returns an OAuth refresh token directly when 2FA is not enabled', async function () {
+      mock.oauthMfaMode = 'none'
+      const res = await call('/send-code', { email: 'user@example.com', password: SENTINELS.userPassword, authMethod: 'oauth' })
+      assert.strictEqual(res.success, true, JSON.stringify(res))
+      assert.strictEqual(res.data.authMethod, 'oauth')
+      assert.match(res.data.refreshToken, /^ory_rt_SENTINEL_OAUTH_REFRESH_\d+$/)
+    })
+
+    it('completes OAuth login with SMS/email 2FA and allows retrying a wrong code', async function () {
+      mock.oauthMfaMode = 'sms'
+      const first = await call('/send-code', { email: 'user@example.com', password: SENTINELS.userPassword, authMethod: 'oauth' })
+      assert.strictEqual(first.success, true, JSON.stringify(first))
+      assert.match(first.data.codePrompt, /text\/email/i)
+
+      const wrong = await call('/token', { code: '000000' })
+      assert.strictEqual(wrong.success, false)
+      assert.match(wrong.data.message, /check the code/)
+      assert.match(wrong.data.error.message, /Invalid verification code/)
+
+      const ok = await call('/token', { code: SENTINELS.mfaCode })
+      assert.strictEqual(ok.success, true, JSON.stringify(ok))
+      assert.strictEqual(ok.data.authMethod, 'oauth')
+      assert.match(ok.data.refreshToken, /^ory_rt_SENTINEL_OAUTH_REFRESH_\d+$/)
+    })
+
+    it('completes OAuth login with authenticator-app TOTP 2FA (#163)', async function () {
+      mock.oauthMfaMode = 'totp'
+      const first = await call('/send-code', { email: 'user@example.com', password: SENTINELS.userPassword, authMethod: 'oauth' })
+      assert.strictEqual(first.success, true, JSON.stringify(first))
+      assert.match(first.data.codePrompt, /authenticator app/i)
+
+      const wrong = await call('/token', { code: '000000' })
+      assert.strictEqual(wrong.success, false)
+      assert.match(wrong.data.message, /check the code/)
+      assert.match(wrong.data.error.message, /Invalid authenticator code/)
+
+      const ok = await call('/token', { code: SENTINELS.oauthTotpCode })
+      assert.strictEqual(ok.success, true, JSON.stringify(ok))
+      assert.strictEqual(ok.data.authMethod, 'oauth')
+      assert.match(ok.data.refreshToken, /^ory_rt_SENTINEL_OAUTH_REFRESH_\d+$/)
+    })
+
+    it('explains a Cloudflare 403 during OAuth login', async function () {
+      mock.override((r) => r.host === 'id.vivint.com' && r.path === '/idp/api/submit', { status: 403, body: 'error code: 1020' })
+      const res = await call('/send-code', { email: 'user@example.com', password: SENTINELS.userPassword, authMethod: 'oauth' })
+      assert.strictEqual(res.success, false)
+      assert.match(res.data.message, /Cloudflare blocked this request/)
+    })
+  })
+
+  describe('hygiene', function () {
+    it('never logs the password, 2FA code, session cookie, or OAuth tokens', function () {
+      for (const secret of [
+        SENTINELS.userPassword, SENTINELS.mfaCode, SENTINELS.oauthTotpCode,
+        SENTINELS.loginCookie, 'SENTINEL_LOGIN_COOKIE', SENTINELS.rotatedToken,
+        SENTINELS.oauthAccessPrefix, 'ory_rt_SENTINEL_OAUTH_REFRESH_',
+      ]) {
+        assert.ok(!output.includes(secret), `UI server output contains ${secret}:\n${output}`)
+      }
+    })
   })
 })

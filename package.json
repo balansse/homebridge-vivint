@@ -28,6 +28,8 @@
     "homebridge": ">=1.0.0 || ^2.0.0-beta.0"
   },
   "dependencies": {
+    "@grpc/grpc-js": "^1.14.7",
+    "@grpc/proto-loader": "^0.8.1",
     "@homebridge/plugin-ui-utils": "^2.3.0",
     "ffmpeg-for-homebridge": "2.2.2",
     "get-port": "^5.1.1",

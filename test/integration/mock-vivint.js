@@ -1,19 +1,32 @@
-// Mock Vivint Sky API + PubNub subscribe endpoint served over HTTPS.
-// The Homebridge child process is redirected here by preload.js (tls.connect patch),
-// so the plugin's real HTTP / PubNub client code is exercised end-to-end.
+// Mock Vivint Sky API + id.vivint.com OAuth PKCE + PubNub subscribe endpoint served over HTTPS,
+// plus a real @grpc/grpc-js TLS server for garageprotobuf.v1.Garage.
+// The Homebridge child process is redirected here by preload.js, so the plugin's real
+// HTTP / OAuth / gRPC / PubNub client code is exercised end-to-end.
 
+const crypto = require('crypto')
 const https = require('https')
 const net = require('net')
 const { URL } = require('url')
+const grpc = require('@grpc/grpc-js')
+const { loadGarageProto } = require('../../lib/vivint_grpc.js')
 
 const SENTINELS = {
   refreshToken: 's=SENTINEL_REFRESH_TOKEN_9f3a',
   rotatedToken: 's=SENTINEL_ROTATED_TOKEN_77c1',
+  oauthRefreshToken: 'ory_rt_SENTINEL_OAUTH_REFRESH_0',
+  oauthAccessPrefix: 'SENTINEL_OAUTH_ACCESS_',
   panelUser: 'SENTINEL_PANEL_USER',
   panelPassword: 'SENTINEL_PANEL_PASSWORD_p@ss:w/rd',
   userPassword: 'SENTINEL_USER_PASSWORD',
   loginCookie: 's=SENTINEL_LOGIN_COOKIE_5d2e',
   mfaCode: '424242',
+  oauthTotpCode: '737373',
+}
+
+function makeMockJwt(expOffsetSec = 3600) {
+  const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url')
+  const body = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + expOffsetSec })).toString('base64url')
+  return `${header}.${body}.SENTINEL_JWT_SIG`
 }
 
 const PANEL_ID = 13
@@ -82,7 +95,34 @@ class MockVivint {
     this.deviceOverrides = {} // { [deviceId]: partial raw device fields merged into the snapshot }
     this.mfaRequired = false
     this.mfaValidated = false
+    // OAuth PKCE & single-use rotating refresh token state
+    this.oauthMfaMode = 'none' // 'none' | 'sms' | 'totp'
+    this.oauthSessions = new Map() // sid -> { codeChallenge, code, mfaPending, authenticated }
+    this.oauthCodes = new Map() // code -> { codeChallenge }
+    this.oauthActiveRefreshTokens = new Set([SENTINELS.oauthRefreshToken])
+    this.oauthUsedRefreshTokens = new Set()
+    this.oauthValidAccessTokens = new Set()
+    this.oauthTokenSeq = 0
     this.server = https.createServer({ cert, key }, (req, res) => this._handle(req, res))
+  }
+
+  mintOAuthTokens(expOffsetSec = 3600) {
+    this.oauthTokenSeq += 1
+    const accessToken = `${SENTINELS.oauthAccessPrefix}${this.oauthTokenSeq}`
+    const refreshToken = `ory_rt_SENTINEL_OAUTH_REFRESH_${this.oauthTokenSeq}`
+    this.oauthValidAccessTokens.add(accessToken)
+    this.oauthActiveRefreshTokens.add(refreshToken)
+    return {
+      access_token: accessToken,
+      id_token: makeMockJwt(expOffsetSec),
+      refresh_token: refreshToken,
+      token_type: 'bearer',
+      expires_in: expOffsetSec,
+    }
+  }
+
+  oauthRequests(filter = () => true) {
+    return this.requests.filter((r) => r.host === 'id.vivint.com' && filter(r))
   }
 
   async start() {
@@ -201,9 +241,17 @@ class MockVivint {
       return res.end(typeof override.body === 'string' ? override.body : JSON.stringify(override.body))
     }
 
+    if (host === 'id.vivint.com') return this._handleOAuth(req, record, url, res)
+
     const json = (status, obj, headers = {}) => {
       res.writeHead(status, { 'content-type': 'application/json', ...headers })
       res.end(obj === undefined ? '' : JSON.stringify(obj))
+    }
+
+    const hasValidBearer = () => {
+      const auth = req.headers.authorization || ''
+      if (!auth.startsWith('Bearer ')) return false
+      return this.oauthValidAccessTokens.has(auth.slice('Bearer '.length))
     }
 
     const p = url.pathname
@@ -222,6 +270,10 @@ class MockVivint {
       return json(200, {})
     }
     if (req.method === 'GET' && p === '/api/authuser') {
+      if (hasValidBearer()) {
+        return json(200, { u: { mbc: CHANNEL, system: [{ panid: PANEL_ID, sn: 'Home' }, { panid: SECOND_PANEL_ID, sn: 'Cabin' }] } })
+      }
+      if (req.headers.authorization) return json(401, { msg: 'invalid bearer token' })
       const cookie = req.headers.cookie || ''
       if (cookie === SENTINELS.loginCookie && this.mfaRequired && !this.mfaValidated) return json(401, { msg: 'mfa required' })
       if (!cookie.includes('SENTINEL_')) return json(401, { msg: 'unauthorized' })
@@ -229,6 +281,7 @@ class MockVivint {
         'set-cookie': [`${SENTINELS.rotatedToken}; Path=/; HttpOnly; Secure`, 'other=1; Path=/'],
       })
     }
+    if (req.headers.authorization && !hasValidBearer()) return json(401, { msg: 'invalid bearer token' })
     if (req.method === 'GET' && p === `/api/systems/${PANEL_ID}`) return json(200, systemInfo(this.securityStatus, this.deviceOverrides))
     if (req.method === 'GET' && p === `/api/systems/${SECOND_PANEL_ID}`) {
       return json(200, { system: { panid: SECOND_PANEL_ID, pnlctx: { ts: SNAPSHOT_TS }, par: [{ parid: SECOND_PARTITION_ID, s: 0, d: secondSystemDevices() }] } })
@@ -244,6 +297,108 @@ class MockVivint {
       return json(200, undefined)
     }
     return json(404, { msg: 'not mocked' })
+  }
+
+  _handleOAuth(req, record, url, res) {
+    const json = (status, obj, headers = {}) => {
+      res.writeHead(status, { 'content-type': 'application/json', ...headers })
+      res.end(obj === undefined ? '' : JSON.stringify(obj))
+    }
+    const cookieSid = () => {
+      const m = /(?:^|;\s*)idp_sid=([^;]+)/.exec(req.headers.cookie || '')
+      return m ? m[1] : null
+    }
+
+    const p = url.pathname
+    if (req.method === 'GET' && p === '/oauth2/auth') {
+      const sid = `sid_${crypto.randomBytes(8).toString('hex')}`
+      this.oauthSessions.set(sid, {
+        codeChallenge: url.searchParams.get('code_challenge'),
+        authenticated: false,
+      })
+      res.writeHead(302, {
+        location: 'https://id.vivint.com/idp/login',
+        'set-cookie': [`idp_sid=${sid}; Path=/; HttpOnly`],
+      })
+      return res.end()
+    }
+
+    if (req.method === 'POST' && p === '/idp/api/submit') {
+      const sid = cookieSid()
+      const session = sid && this.oauthSessions.get(sid)
+      if (!session) return json(400, { error: 'invalid_session', msg: 'missing idp session cookie' })
+      let payload = {}
+      try { payload = JSON.parse(record.body) } catch (_) {}
+      if (payload.password !== SENTINELS.userPassword) {
+        return json(401, { msg: 'Invalid username and/or password' })
+      }
+      if ('mfa' in payload) {
+        if (payload.mfa !== SENTINELS.oauthTotpCode) return json(401, { message: 'Invalid authenticator code' })
+        session.authenticated = true
+        return json(200, { url: '/oauth2/continue' })
+      }
+      if (this.oauthMfaMode === 'sms') return json(200, { validate: true })
+      if (this.oauthMfaMode === 'totp') return json(200, { mfa: true })
+      session.authenticated = true
+      return json(200, { url: '/oauth2/continue' })
+    }
+
+    if (req.method === 'POST' && p === '/idp/api/validate') {
+      const sid = cookieSid()
+      const session = sid && this.oauthSessions.get(sid)
+      if (!session) return json(400, { error: 'invalid_session', msg: 'missing idp session cookie' })
+      let payload = {}
+      try { payload = JSON.parse(record.body) } catch (_) {}
+      if (payload.password !== SENTINELS.userPassword || payload.code !== SENTINELS.mfaCode) {
+        return json(401, { message: 'Invalid verification code' })
+      }
+      session.authenticated = true
+      return json(200, { url: '/oauth2/continue' })
+    }
+
+    if (req.method === 'GET' && p === '/oauth2/continue') {
+      const sid = cookieSid()
+      const session = sid && this.oauthSessions.get(sid)
+      if (!session || !session.authenticated) return json(401, { msg: 'not authenticated' })
+      const code = `code_${crypto.randomBytes(8).toString('hex')}`
+      this.oauthCodes.set(code, { codeChallenge: session.codeChallenge })
+      res.writeHead(302, { location: `vivint://app/oauth_redirect?code=${code}` })
+      return res.end()
+    }
+
+    if (req.method === 'POST' && p === '/oauth2/token') {
+      const params = new URLSearchParams(record.body)
+      const grantType = params.get('grant_type')
+      if (grantType === 'authorization_code') {
+        const code = params.get('code')
+        const verifier = params.get('code_verifier') || ''
+        const entry = this.oauthCodes.get(code)
+        this.oauthCodes.delete(code)
+        if (!entry) return json(400, { error: 'invalid_grant', error_description: 'unknown code' })
+        const computed = crypto.createHash('sha256').update(verifier).digest('base64url')
+        if (computed !== entry.codeChallenge) {
+          return json(400, { error: 'invalid_grant', error_description: 'PKCE verifier mismatch' })
+        }
+        return json(200, this.mintOAuthTokens())
+      }
+      if (grantType === 'refresh_token') {
+        const rt = params.get('refresh_token')
+        if (this.oauthUsedRefreshTokens.has(rt)) {
+          // Single-use reuse also invalidates all active tokens (matching real Vivint / Ory Hydra)
+          this.oauthActiveRefreshTokens.clear()
+          return json(400, { error: 'invalid_grant', error_description: 'refresh token already used' })
+        }
+        if (!this.oauthActiveRefreshTokens.has(rt)) {
+          return json(400, { error: 'invalid_grant', error_description: 'unknown, invalid, or expired refresh token' })
+        }
+        this.oauthActiveRefreshTokens.delete(rt)
+        this.oauthUsedRefreshTokens.add(rt)
+        return json(200, this.mintOAuthTokens())
+      }
+      return json(400, { error: 'unsupported_grant_type' })
+    }
+
+    return json(404, { msg: 'oauth endpoint not mocked' })
   }
 
   _handlePubNub(record, url, res) {
@@ -271,4 +426,87 @@ class MockVivint {
   }
 }
 
-module.exports = { MockVivint, SENTINELS, PANEL_ID, PARTITION_ID, SECOND_PANEL_ID, SECOND_PARTITION_ID, CHANNEL, SNAPSHOT_TS }
+class MockVivintGrpc {
+  constructor({ cert, key, mockVivint }) {
+    this.cert = cert
+    this.key = key
+    this.mockVivint = mockVivint
+    this.calls = []
+    this.overrides = [] // { method, code, details, times }
+    this.doors = [
+      {
+        vendor_device_id: `urn:vivint:myq:${PANEL_ID}:30`,
+        name: 'Garage',
+        state: 'GARAGE_DOOR_STATE_CLOSED',
+        online: true,
+        cannot_remote_close: false,
+      },
+    ]
+    const { Garage } = loadGarageProto()
+    this.server = new grpc.Server()
+    this.server.addService(Garage.service, {
+      GetAllGarageDoors: (call, cb) => this._dispatch('GetAllGarageDoors', call, cb, () => ({ garage_doors: this.doors })),
+      OpenGarageDoor: (call, cb) => this._dispatch('OpenGarageDoor', call, cb, () => ({})),
+      CloseGarageDoor: (call, cb) => this._dispatch('CloseGarageDoor', call, cb, () => ({})),
+    })
+  }
+
+  override(method, { code, details = 'mock grpc error', times = 1 }) {
+    this.overrides.push({ method, code, details, times })
+  }
+
+  clearOverrides() {
+    this.overrides = []
+  }
+
+  _dispatch(method, call, cb, handler) {
+    const metadata = call.metadata.getMap()
+    this.calls.push({ method, request: call.request, metadata, at: Date.now() })
+
+    const auth = metadata.authorization || ''
+    const token = auth.startsWith('Bearer ') ? auth.slice('Bearer '.length) : ''
+    if (!token || !this.mockVivint.oauthValidAccessTokens.has(token)) {
+      return cb({ code: grpc.status.UNAUTHENTICATED, details: 'invalid or expired access token' })
+    }
+    if (!metadata['x-viv-system-id']) {
+      return cb({ code: grpc.status.INVALID_ARGUMENT, details: 'missing x-viv-system-id' })
+    }
+
+    const ov = this.overrides.find((o) => o.times > 0 && o.method === method)
+    if (ov) {
+      ov.times -= 1
+      return cb({ code: ov.code, details: ov.details })
+    }
+
+    cb(null, handler())
+  }
+
+  start() {
+    const creds = grpc.ServerCredentials.createSsl(
+      null,
+      [{ cert_chain: this.cert, private_key: this.key }],
+      false
+    )
+    return new Promise((resolve, reject) => {
+      this.server.bindAsync('127.0.0.1:0', creds, (err, port) => {
+        if (err) reject(err)
+        else resolve(port)
+      })
+    })
+  }
+
+  stop() {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.server.forceShutdown()
+        resolve()
+      }, 1000)
+      this.server.tryShutdown(() => {
+        clearTimeout(timer)
+        resolve()
+      })
+    })
+  }
+}
+
+module.exports = { MockVivint, MockVivintGrpc, SENTINELS, PANEL_ID, PARTITION_ID, SECOND_PANEL_ID, SECOND_PARTITION_ID, CHANNEL, SNAPSHOT_TS }

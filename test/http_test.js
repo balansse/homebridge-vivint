@@ -84,6 +84,17 @@ describe('http', function () {
     assert.deepStrictEqual(res.json(), { ok: true })
   })
 
+  it('does not follow redirects when allowRedirects is false', async function () {
+    handler = (req, res) => {
+      res.writeHead(302, { location: 'vivint://app/oauth_redirect?code=abc', 'set-cookie': ['sid=123; Path=/'] })
+      res.end()
+    }
+    const res = await httpRequest({ url: url('/oauth2/auth'), allowRedirects: false, throwOnError: false, agent })
+    assert.strictEqual(res.status, 302)
+    assert.strictEqual(res.headers.location, 'vivint://app/oauth_redirect?code=abc')
+    assert.deepStrictEqual(res.headers['set-cookie'], ['sid=123; Path=/'])
+  })
+
   it('times out', async function () {
     handler = () => {} // never respond
     await assert.rejects(httpRequest({ url: url('/slow'), timeoutMs: 200, agent }), /ETIMEDOUT/)
@@ -117,6 +128,11 @@ describe('http', function () {
 
     it('keeps multi-line messages to their first line', function () {
       assert.strictEqual(describeError(new Error('first\nsecond')), 'first')
+    })
+
+    it('handles errors with numeric code fields safely (e.g. raw gRPC errors)', function () {
+      const grpcLike = Object.assign(new Error('7 PERMISSION_DENIED: denied'), { code: 7 })
+      assert.strictEqual(describeError(grpcLike), '7 PERMISSION_DENIED: denied')
     })
   })
 

@@ -1,3 +1,10 @@
+## Unreleased
+### Changes
+- Added opt-in OAuth PKCE authentication (`authMethod: "oauth"`, default `"legacy"`). Supports SMS/email and authenticator-app (TOTP) 2FA in the Homebridge Config UI and `npm run mfa -- --oauth`, and persists Vivint's single-use rotating refresh tokens in `vivint-oauth-token.json` under Homebridge's storage directory (#163, #186).
+
+### Fixes
+- Fixed garage door open/close commands when using `authMethod: "oauth"` by calling Vivint's gRPC garage service (`garageprotobuf.v1.Garage` on `grpc.vivintsky.com:50051`) instead of the retired REST `PUT .../door/{id}` endpoint that Vivint now rejects with HTTP 500. Looks up each door's `vendor_device_id` via `GetAllGarageDoors` (matching panel and MyQ-linked doors by `:<panelId>:<deviceId>` suffix, then by name), caches it per door, and falls back to REST only on gRPC `UNIMPLEMENTED`. In `legacy` mode, an HTTP 500 on a garage door command now logs a hint pointing to `authMethod: "oauth"` (#186).
+
 ## 2.0.0-beta.2 (2026-12-04)
 ### Changes
 - Added experimental opt-in HomeKit Secure Video (HKSV) recording support for cameras and doorbells (`enableHksv`, off by default, with optional `hksvCameraIds` filter, `hksvVideoProcessing` `copy`/`transcode`, `hksvStream` `hd`/`sd`, and `hksvMotionTimeoutSecs`). Uses on-demand fMP4 recording triggered by Vivint motion events and updates camera accessories in place without re-creating them (#63).

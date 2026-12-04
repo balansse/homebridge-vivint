@@ -39,7 +39,7 @@ npm install -g @balansse/homebridge-vivint
 
 Then, add the following configuration to the `platforms` array in your Homebridge `config.json`.
 
-If needed, you can manually generate a refresh token by running `npm run mfa` in the command line.
+If needed, you can manually generate a refresh token by running `npm run mfa` (or `npm run mfa -- --oauth` for OAuth) in the command line.
 
 ```
 {
@@ -107,6 +107,7 @@ A general recommendation: consider creating and using a new Vivint account named
 
 Configuration options overview:
 
+* **authMethod** - `legacy` (default) or `oauth`. Choose `oauth` to control garage doors (Vivint retired the legacy REST garage door endpoint in November 2026, returning HTTP 500; garage open/close now uses Vivint's gRPC garage service which requires an OAuth access token) and to sign in with authenticator-app (TOTP) 2FA. When switching methods, click **Generate New Refresh Token** in the plugin settings (or run `npm run mfa -- --oauth`) so the stored token matches. Vivint OAuth refresh tokens are single-use and rotate on refresh; the plugin automatically persists the newest token in `vivint-oauth-token.json` inside Homebridge's storage directory (do not share one OAuth refresh token across multiple Homebridge instances).
 * **refreshToken** - Your Vivint refresh token.  This will be generated after entering your Vivint user name and password in the Config UI X plugin.
 * **panelId** - Only needed if your Vivint account has more than one system. On startup the log lists every system on the account (`Found Vivint system [PanelId]:... [Name]:...`). Set this to the PanelId of the system to use; if empty, the first system is used. Changing it removes the other system's accessories from HomeKit and adds the selected system's. One plugin instance controls one system.
 * **apiLoginRefreshSecs** - How often should Vivint Homebridge renew the session token? The token that Vivint provides when authenticating will expire. Also, when this renewal occurs, the plugin requests another snapshot. The event stream can sometimes fail to report device state appropriately and events can come out of order with the snapshot, or updates can be missed entirely. The occasional snapshot retrieval will auto-correct any such errors. Avoid setting this any more frequent that 10 minutes.
@@ -131,3 +132,4 @@ Configuration options overview:
 
  * @timcharper - https://github.com/timcharper/homebridge-vivint - The original creator of the homebridge-vivint plugin
  * @dgreif - https://github.com/dgreif/ring - The base for vivint-homebridge custom UI for entering login and MFA codes.
+ * @natekspencer - https://github.com/natekspencer/vivintpy - Reference implementation (MIT) for Vivint's OAuth PKCE authentication flow and gRPC garage door service protocol.
