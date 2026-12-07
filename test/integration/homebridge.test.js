@@ -467,19 +467,22 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
       hb.assertAlive()
     })
 
-    it('counts camera motion messages of the enabled kinds only (#206)', async function () {
-      // This instance runs with cameraMotionFromDeter on and cameraMotionFromStatus off. HomeKit gets the motion
-      // as an event, which this HTTP client does not subscribe to, so the log lines are checked instead.
+    it('counts camera motion messages of the enabled kinds only and reports GET=1 while active (#206, #63)', async function () {
+      // This instance runs with cameraMotionFromDeter on and cameraMotionFromStatus off.
+      const camMotion = await hap.find('Front Doorbell', T.MotionSensor, T.MotionDetected)
+      assert.strictEqual(Number((await hap.get(camMotion)).value), 0, 'motion initially off')
       const logStart = hb.log.length
       const push = (ts, device) => mock.pushPubNub({ _id: `${PANEL_ID}|${PARTITION_ID}`, t: 'account_partition', da: { plctx: { ts }, d: [device] } })
-      push('2026-11-24T12:30:00.000000', { _id: 70, deter_on_duty: true, t: 'camera_device' })
+      // ODC400 cameras emit deter_on_duty: false on motion when Smart Deter is off
+      push('2026-11-24T12:30:00.000000', { _id: 70, deter_on_duty: false, t: 'vivint_odc400_camera_device' })
       await waitFor(() => /\[Front Doorbell\] Motion from a Smart Deter message/.test(hb.log.slice(logStart)), { timeout: 5000, message: 'deter motion' })
+      assert.strictEqual(Number((await hap.get(camMotion)).value), 1, 'HAP GET MotionDetected returns 1 during active window')
       push('2026-11-24T12:30:01.000000', { _id: 70, act: 'camera_device', s: 1 })
       await waitFor(() => /Camera \[Front Doorbell\] sent a camera status message \(act\/s\)\. .*"cameraMotionFromStatus"/.test(hb.log.slice(logStart)),
         { timeout: 5000, message: 'status message hint' })
       assert.strictEqual(hb.log.slice(logStart).match(/Motion from a/g).length, 1, 'the status message is not motion')
-      // Let the camera's 5s motion reset run before the next test
-      await sleep(5500)
+      // Wait for the camera's 5s motion reset and confirm GET returns 0 again
+      await waitFor(async () => Number((await hap.get(camMotion)).value) === 0, { timeout: 8000, message: 'camera motion resets to 0' })
       hb.assertAlive()
     })
 
@@ -962,6 +965,8 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
       assert.match(hb2.log, /Adding 0 accessories/)
       await waitForLog(/Camera \[Front Doorbell\] \[ID\]:70 has HomeKit Secure Video enabled \(video: copy, stream: HD, motion hold: 20s\)/,
         'HKSV enabled log line')
+      await waitForLog(/Camera \[Front Doorbell\] \[HKSV\] Waiting for Apple Home to enable recording/,
+        'HKSV waiting-for-Apple-Home hint logged when recording is not yet active')
 
       const doorbell = await waitFor(async () => {
         const acc = await getAcc('Front Doorbell')
@@ -970,6 +975,12 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
       assert.strictEqual(doorbell.aid, beforeDoorbell.aid, 'same accessory (no re-registration)')
       assert.ok(svcTypes(doorbell).includes(T.CameraOperatingMode), 'CameraOperatingMode present')
       assert.ok(svcTypes(doorbell).includes(T.DataStreamTransportManagement), 'DataStreamTransportManagement present')
+
+      // Confirm api.updatePlatformAccessories flushed the in-place HKSV services to cachedAccessories on disk while still running
+      await waitFor(() => {
+        const cachedDoorbell = readCache().find((a) => a.context && a.context.id === 70)
+        return cachedDoorbell && cachedDoorbell.services.some((s) => /^0*204(-|$)/i.test(s.UUID))
+      }, { timeout: 5000, message: 'CameraRecordingManagement persisted to cachedAccessories before shutdown' })
 
       const garage = await getAcc('Garage Camera')
       assert.ok(!svcTypes(garage).includes(T.CameraRecordingManagement), 'Garage Camera excluded by hksvCameraIds')
@@ -1046,6 +1057,7 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
       await waitForLog(/\[Front Doorbell\] \[HKSV\] Recording configuration updated \(1920x1080x30, 2000kbps, fragment 4000ms\)/,
         'HKSV configuration replayed to delegate')
       await waitForLog(/\[Front Doorbell\] \[HKSV\] Recording active -> true/, 'HKSV active replayed to delegate')
+      assert.doesNotMatch(hb2.log, /Waiting for Apple Home to enable recording/, 'waiting hint omitted once recordingActive is restored')
       const activeRef = await hap.find('Front Doorbell', T.CameraRecordingManagement, T.Active)
       const recAudioRef = await hap.find('Front Doorbell', T.CameraRecordingManagement, T.RecordingAudioActive)
       const statusActiveRef = await hap.find('Front Doorbell', T.MotionSensor, T.StatusActive)

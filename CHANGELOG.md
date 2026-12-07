@@ -4,6 +4,9 @@
 
 ### Fixes
 - Fixed garage door open/close commands when using `authMethod: "oauth"` by calling Vivint's gRPC garage service (`garageprotobuf.v1.Garage` on `grpc.vivintsky.com:50051`) instead of the retired REST `PUT .../door/{id}` endpoint that Vivint now rejects with HTTP 500. Looks up each door's `vendor_device_id` via `GetAllGarageDoors` (matching panel and MyQ-linked doors by `:<panelId>:<deviceId>` suffix, then by name), caches it per door, and falls back to REST only on gRPC `UNIMPLEMENTED`. In `legacy` mode, an HTTP 500 on a garage door command now logs a hint pointing to `authMethod: "oauth"` (#186).
+- Camera Smart Deter motion messages (`{ _id, deter_on_duty, t }`) are now recognized regardless of whether `deter_on_duty` is `true` or `false` (matching `vivintpy`), fixing missed motion events and missing `cameraMotionFromDeter` log hints on cameras such as the Vivint ODC400 that send `deter_on_duty: false` on motion when Smart Deter is off (#206, #63).
+- Camera `MotionDetected` HomeKit reads (`GET`) now return `true` while an active motion window is held (instead of returning `false` because the raw Vivint flags were already cleared), improving HomeKit / HKSV motion state consistency (#63).
+- Kept and newly bound accessories now call `api.updatePlatformAccessories(...)` immediately after binding so in-place service/controller changes (such as enabling/disabling HKSV or doorbell services) are persisted to Homebridge's `cachedAccessories` right away rather than waiting for shutdown. HKSV cameras also now log when they are waiting for Apple Home to enable recording and log `Recording active -> true/false` at info level (#63).
 
 ## 2.0.0-beta.2 (2026-12-04)
 ### Changes

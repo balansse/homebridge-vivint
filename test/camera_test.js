@@ -253,8 +253,8 @@ describe('Camera', function () {
       assert.strictEqual(Camera.motionMessageKind(parse(STATUS)), 'status')
       assert.strictEqual(Camera.motionMessageKind(parse({ ...STATUS, s: 0 })), 'status', 'any status value, as in vivintpy')
       assert.strictEqual(Camera.motionMessageKind(parse({ ...DETER, deter_on_duty: 1 })), 'deter', 'numeric values, like locks sending 0/1 (#121)')
-      assert.strictEqual(Camera.motionMessageKind(parse({ ...DETER, deter_on_duty: false })), null, 'Smart Deter turning off')
-      assert.strictEqual(Camera.motionMessageKind(parse({ ...DETER, deter_on_duty: 0 })), null)
+      assert.strictEqual(Camera.motionMessageKind(parse({ ...DETER, deter_on_duty: false })), 'deter', 'ODC400 sends deter_on_duty: false on motion when Smart Deter is off')
+      assert.strictEqual(Camera.motionMessageKind(parse({ ...DETER, deter_on_duty: 0 })), 'deter')
       assert.strictEqual(Camera.motionMessageKind(parse({ ...DETER, piv: true })), null, 'extra fields')
       assert.strictEqual(Camera.motionMessageKind(parse({ _id: 70, deter_on_duty: true })), null, 'missing fields')
       assert.strictEqual(Camera.motionMessageKind(parse({ _id: 70, s: 1 })), null)
@@ -263,7 +263,7 @@ describe('Camera', function () {
 
     it('ignores them by default, as before, and logs a hint once per kind', function () {
       const cam = motionCamera()
-      cam.handlePatch(parse(DETER))
+      cam.handlePatch(parse({ ...DETER, deter_on_duty: false }))
       cam.handlePatch(parse(DETER))
       cam.handlePatch(parse(STATUS))
       assert.deepStrictEqual(cam.motionUpdates, [])
@@ -280,12 +280,14 @@ describe('Camera', function () {
       assert.deepStrictEqual(cam.motionUpdates, [true, true])
     })
 
-    it('counts deter messages as motion with cameraMotionFromDeter', function () {
+    it('counts deter messages as motion with cameraMotionFromDeter (true or false)', function () {
       const cam = motionCamera({ cameraMotionFromDeter: true })
       cam.handlePatch(parse(DETER))
       assert.deepStrictEqual(cam.motionUpdates, [true])
+      cam.handlePatch(parse({ _id: 70, deter_on_duty: false, t: 'vivint_odc400_camera_device' }))
+      assert.deepStrictEqual(cam.motionUpdates, [true, true], 'ODC400 deter_on_duty: false motion')
       cam.handlePatch(parse(STATUS))
-      assert.deepStrictEqual(cam.motionUpdates, [true], 'status messages need their own setting')
+      assert.deepStrictEqual(cam.motionUpdates, [true, true], 'status messages need their own setting')
       assert.ok(logLines.some((l) => /\[Front Doorbell\] Motion from a Smart Deter message/.test(l)))
     })
 
@@ -296,17 +298,23 @@ describe('Camera', function () {
       assert.deepStrictEqual(cam.motionUpdates, [true])
     })
 
-    it('never counts fields kept from earlier messages or snapshots, or HomeKit reads', function () {
+    it('never counts fields kept from earlier messages or snapshots, and reports active motion on HomeKit reads', function () {
       const cam = motionCamera({ cameraMotionFromDeter: true, cameraMotionFromStatus: true })
+      assert.strictEqual(cam.getMotionDetectedState(), false)
       cam.handlePatch(parse(DETER))
       assert.deepStrictEqual(cam.motionUpdates, [true])
       assert.strictEqual(cam.data.DeterOnDuty, true, 'the field stays in the device data')
+      // HomeKit reading MotionDetected during the active motion window returns true
+      assert.strictEqual(cam.getMotionDetectedState(), true)
+      assert.strictEqual(cam.patchMotionKind, null)
+      // Once the motion window clears, retained DeterOnDuty/Status fields must not re-trigger motion or keep GET true
+      cam.clearMotion()
+      assert.strictEqual(cam.getMotionDetectedState(), false)
       // The minute-by-minute snapshot carries the same fields
       cam.handleSnapshot({ Id: 70, Name: 'Front Doorbell', DeterOnDuty: true, ActualType: 'camera_device', Status: 1 })
       // Another, unrelated patch
       cam.handlePatch(parse({ _id: 70, n: 'Front Doorbell' }))
-      assert.deepStrictEqual(cam.motionUpdates, [true])
-      // HomeKit reading MotionDetected
+      assert.deepStrictEqual(cam.motionUpdates, [true, false])
       assert.strictEqual(cam.getMotionDetectedState(), false)
       assert.strictEqual(cam.patchMotionKind, null)
     })

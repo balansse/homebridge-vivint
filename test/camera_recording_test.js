@@ -243,6 +243,7 @@ describe('Camera HKSV recording (#63)', function () {
 			await cam.notify()
 			assert.deepStrictEqual(updates, [])
 			assert.strictEqual(cam.isMotionActive, false)
+			assert.strictEqual(cam.getMotionDetectedState(), false)
 
 			// Debounces and cleans up on clearMotion / destroy
 			cameraActive = true
@@ -250,6 +251,7 @@ describe('Camera HKSV recording (#63)', function () {
 			await cam.notify()
 			assert.deepStrictEqual(updates, [true])
 			assert.strictEqual(cam.isMotionActive, true)
+			assert.strictEqual(cam.getMotionDetectedState(), true)
 			assert.ok(cam.motionResetTimer)
 			const firstTimer = cam.motionResetTimer
 
@@ -259,6 +261,7 @@ describe('Camera HKSV recording (#63)', function () {
 
 			cam.clearMotion()
 			assert.strictEqual(cam.isMotionActive, false)
+			assert.strictEqual(cam.getMotionDetectedState(), false)
 			assert.strictEqual(cam.motionResetTimer, null)
 			assert.deepStrictEqual(updates, [true, true, false])
 

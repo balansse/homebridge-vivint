@@ -89,7 +89,7 @@
         },
         "cameraMotionFromDeter": {
           "title": "Camera motion from Smart Deter messages",
-          "description": "Some cameras never report a person in view and send a Smart Deter message instead. Turn this on if a camera never shows motion in HomeKit; the log suggests it when such a message arrives. Unconfirmed: these messages might also be sent when Smart Deter switches on by schedule, which would show as motion.",
+          "description": "Some cameras (such as Vivint ODC400 outdoor cameras) never report a person in view and send a Smart Deter message (deter_on_duty, true or false) on motion instead. Turn this on if a camera never shows motion in HomeKit (including for HKSV recording); the log suggests it when such a message arrives. Unconfirmed: these messages might also be sent when Smart Deter switches on/off by schedule.",
           "type": "boolean"
         },
         "cameraMotionFromStatus": {
@@ -129,13 +129,13 @@
         },
         "enableHksv": {
           "title": "Enable HomeKit Secure Video (experimental)",
-          "description": "Adds HomeKit Secure Video recording support to cameras (requires Homebridge 1.4+, an Apple Home Hub, and an eligible iCloud+ plan). Off by default. Uses on-demand recording when Vivint reports camera motion (no continuous prebuffer). Toggling this keeps existing camera accessories, rooms, and automations.",
+          "description": "Adds HomeKit Secure Video recording support to cameras (requires Homebridge 1.4+, an Apple Home Hub, and an iCloud+ plan covering your camera count: 50 GB = 1, 200 GB = 5, 2 TB+ = unlimited). Off by default. After enabling and restarting Homebridge, open each camera in Apple Home -> Settings -> Recording Options and set When Home / When Away to 'Stream & Allow Recording' (if Recording Options does not appear on existing cameras, force-quit and reopen the Home app or restart your active Home Hub). Uses on-demand recording triggered by Vivint camera motion (no continuous prebuffer). Toggling this keeps existing camera accessories, rooms, and automations.",
           "type": "boolean",
           "default": false
         },
         "hksvCameraIds": {
           "title": "HomeKit Secure Video cameras (optional filter)",
-          "description": "Only used when HomeKit Secure Video is enabled. Leave empty to enable HKSV on all cameras, or add specific camera names or IDs (listed in the startup log) to enable HKSV on selected cameras first.",
+          "description": "Only used when HomeKit Secure Video is enabled. Leave empty to enable HKSV on all cameras, or add specific camera names or IDs (listed in the startup log) — recommended to start with 1 camera while testing or to stay within your iCloud+ camera limit.",
           "type": "array",
           "uniqueItems": true,
           "items": {

@@ -175,13 +175,12 @@ module.exports = function (homebridge) {
       let keptAccessories = cachedAccessories.filter((el) => !removedAndChangedAccessories.includes(el))
 
       //Record the panel on accessories cached by older versions
-      let legacyAccessories = keptAccessories.filter((acc) => acc.context.panelId === undefined)
-      if (legacyAccessories.length > 0) {
-        legacyAccessories.forEach((acc) => { acc.context.panelId = vivintApi.panelId })
-        api.updatePlatformAccessories(legacyAccessories)
-      }
+      keptAccessories.forEach((acc) => {
+        if (acc.context.panelId === undefined) acc.context.panelId = vivintApi.panelId
+      })
 
-      keptAccessories.concat(newAccessories).forEach((accessory) => {
+      let boundAccessories = keptAccessories.concat(newAccessories)
+      boundAccessories.forEach((accessory) => {
         let data = snapshotDevices.find((snap_device) => snap_device.Id === accessory.context.id)
         try {
           deviceSet.bindAccessory(accessory, data)
@@ -190,6 +189,12 @@ module.exports = function (homebridge) {
           setCatastrophe([accessory])
         }
       })
+
+      //Persist panelId migrations and any services/controllers added or removed in place during bindAccessory
+      //(such as HKSV recording services or doorbell services) right away instead of waiting for shutdown.
+      if (boundAccessories.length > 0) {
+        api.updatePlatformAccessories(boundAccessories)
+      }
 
       // Reconnects PubNub after it gives up retrying, and resubscribes if the stream goes quiet for too long
       const supervisor = new PubNubSupervisor(pubNub, [vivintApi.pubNubChannel()], log)
