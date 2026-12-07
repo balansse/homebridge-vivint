@@ -1,4 +1,4 @@
-## Unreleased
+## 2.0.0-beta.3 (2026-12-07)
 ### Changes
 - Added opt-in OAuth PKCE authentication (`authMethod: "oauth"`, default `"legacy"`). Supports SMS/email and authenticator-app (TOTP) 2FA in the Homebridge Config UI and `npm run mfa -- --oauth`, and persists Vivint's single-use rotating refresh tokens in `vivint-oauth-token.json` under Homebridge's storage directory (#163, #186).
 - Panel arm/disarm now uses Vivint's gRPC security service (`securityprotobuf.v1.Security` on `grpc.vivintsky.com:50051`) when `authMethod: "oauth"` is enabled on partition 1 (with fallback to the REST `armedstates` endpoint only on gRPC `UNIMPLEMENTED`, matching `vivintpy`). Legacy mode keeps REST and logs a hint pointing to `authMethod: "oauth"` if REST arming returns HTTP 500.
