@@ -8,7 +8,7 @@ const https = require('https')
 const net = require('net')
 const { URL } = require('url')
 const grpc = require('@grpc/grpc-js')
-const { loadGarageProto } = require('../../lib/vivint_grpc.js')
+const { loadGarageProto, loadSecurityProto } = require('../../lib/vivint_grpc.js')
 
 const SENTINELS = {
   refreshToken: 's=SENTINEL_REFRESH_TOKEN_9f3a',
@@ -71,8 +71,8 @@ function secondSystemDevices() {
   ]
 }
 
-function systemInfo(securityStatus = 0, deviceOverrides = {}) {
-  const d = devices().map((dev) => ({ ...dev, ...deviceOverrides[dev._id] }))
+function systemInfo(securityStatus = 0, deviceOverrides = {}, extraDevices = []) {
+  const d = devices().concat(extraDevices).map((dev) => ({ ...dev, ...deviceOverrides[dev._id] }))
   return {
     system: {
       panid: PANEL_ID,
@@ -93,6 +93,7 @@ class MockVivint {
     this.timetoken = BigInt(Date.now()) * 10000n
     this.securityStatus = 0
     this.deviceOverrides = {} // { [deviceId]: partial raw device fields merged into the snapshot }
+    this.extraDevices = [] // additional raw devices appended to systemInfo snapshots for targeted tests
     this.mfaRequired = false
     this.mfaValidated = false
     // OAuth PKCE & single-use rotating refresh token state
@@ -282,7 +283,8 @@ class MockVivint {
       })
     }
     if (req.headers.authorization && !hasValidBearer()) return json(401, { msg: 'invalid bearer token' })
-    if (req.method === 'GET' && p === `/api/systems/${PANEL_ID}`) return json(200, systemInfo(this.securityStatus, this.deviceOverrides))
+    if (req.method === 'GET' && p === `/api/systems/${PANEL_ID}`) return json(200, systemInfo(this.securityStatus, this.deviceOverrides, this.extraDevices))
+    if (req.method === 'POST' && p === `/api/systems/${PANEL_ID}/reboot-panel`) return json(200, {})
     if (req.method === 'GET' && p === `/api/systems/${SECOND_PANEL_ID}`) {
       return json(200, { system: { panid: SECOND_PANEL_ID, pnlctx: { ts: SNAPSHOT_TS }, par: [{ parid: SECOND_PARTITION_ID, s: 0, d: secondSystemDevices() }] } })
     }
@@ -442,12 +444,34 @@ class MockVivintGrpc {
         cannot_remote_close: false,
       },
     ]
+    this.securityVendorDeviceId = `urn:vivint:panel:${PANEL_ID}:1`
+    this.securityState = 'SECURITY_STATE_DISARMED'
     const { Garage } = loadGarageProto()
+    const { Security } = loadSecurityProto()
     this.server = new grpc.Server()
     this.server.addService(Garage.service, {
       GetAllGarageDoors: (call, cb) => this._dispatch('GetAllGarageDoors', call, cb, () => ({ garage_doors: this.doors })),
       OpenGarageDoor: (call, cb) => this._dispatch('OpenGarageDoor', call, cb, () => ({})),
       CloseGarageDoor: (call, cb) => this._dispatch('CloseGarageDoor', call, cb, () => ({})),
+    })
+    this.server.addService(Security.service, {
+      GetSecurityState: (call, cb) => this._dispatch('GetSecurityState', call, cb, () => ({
+        vendor_device_id: this.securityVendorDeviceId,
+        security_state: this.securityState,
+        ready_to_arm: true,
+        zones_in_alarm: [],
+      })),
+      ArmSecurity: (call, cb) => this._dispatch('ArmSecurity', call, cb, () => {
+        this.securityState = call.request.arm_state === 'ARM_STATE_ARMED_STAY'
+          ? 'SECURITY_STATE_ARMED_STAY'
+          : 'SECURITY_STATE_ARMED_AWAY'
+        return { result: true }
+      }),
+      DisarmSecurity: (call, cb) => this._dispatch('DisarmSecurity', call, cb, () => {
+        this.securityState = 'SECURITY_STATE_DISARMED'
+        return { result: true }
+      }),
+      TriggerAlarm: (call, cb) => this._dispatch('TriggerAlarm', call, cb, () => ({})),
     })
   }
 

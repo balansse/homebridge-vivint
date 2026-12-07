@@ -27,11 +27,17 @@ class MockCharacteristic {
       this.handlers.get((err, value) => (err ? reject(err) : resolve(value)))
     })
   }
+  triggerSet(value) {
+    return new Promise((resolve, reject) => {
+      this.handlers.set(value, (err) => (err ? reject(err) : resolve()))
+    })
+  }
 }
 
 class MockService {
-  constructor(displayName) {
+  constructor(displayName, subtype) {
     this.displayName = displayName
+    this.subtype = subtype
     this.characteristics = new Map()
   }
   getCharacteristic(type) {
@@ -53,7 +59,7 @@ class MockService {
 
 const Service = {}
 for (const name of ['AccessoryInformation', 'Battery', 'ContactSensor', 'MotionSensor',
-  'OccupancySensor', 'SmokeSensor', 'CarbonMonoxideSensor', 'LockMechanism', 'SecuritySystem']) {
+  'OccupancySensor', 'SmokeSensor', 'CarbonMonoxideSensor', 'LeakSensor', 'LockMechanism', 'SecuritySystem', 'Switch']) {
   Service[name] = class extends MockService {}
   Object.defineProperty(Service[name], 'name', { value: name })
 }
@@ -73,6 +79,13 @@ class MockPlatformAccessory {
   getService(ServiceClass) {
     return this.services.find((s) => s instanceof ServiceClass)
   }
+  getServiceById(ServiceClass, subtype) {
+    return this.services.find((s) => s instanceof ServiceClass && s.subtype === subtype)
+  }
+  removeService(service) {
+    const idx = this.services.indexOf(service)
+    if (idx !== -1) this.services.splice(idx, 1)
+  }
 }
 
 // Values mirror HAP-NodeJS constants
@@ -89,7 +102,9 @@ const Characteristic = {
   MotionDetected: { name: 'MotionDetected' },
   SmokeDetected: { name: 'SmokeDetected', SMOKE_NOT_DETECTED: 0, SMOKE_DETECTED: 1 },
   CarbonMonoxideDetected: { name: 'CarbonMonoxideDetected', CO_LEVELS_NORMAL: 0, CO_LEVELS_ABNORMAL: 1 },
+  LeakDetected: { name: 'LeakDetected', LEAK_NOT_DETECTED: 0, LEAK_DETECTED: 1 },
   OccupancyDetected: { name: 'OccupancyDetected', OCCUPANCY_NOT_DETECTED: 0, OCCUPANCY_DETECTED: 1 },
+  On: { name: 'On' },
   LockCurrentState: { name: 'LockCurrentState', UNSECURED: 0, SECURED: 1, JAMMED: 2, UNKNOWN: 3 },
   LockTargetState: { name: 'LockTargetState', UNSECURED: 0, SECURED: 1 },
   SecuritySystemCurrentState: { name: 'SecuritySystemCurrentState', STAY_ARM: 0, AWAY_ARM: 1, NIGHT_ARM: 2, DISARMED: 3, ALARM_TRIGGERED: 4 },
@@ -491,6 +506,151 @@ describe('DeviceSet', function () {
       })
       assert.strictEqual(deviceSet.devicesById[24].service.valueOf(Characteristic.LockCurrentState),
         Characteristic.LockCurrentState.JAMMED)
+    })
+  })
+
+  describe('sensor bypass switches (F2)', function () {
+    it('does not add bypass switches by default and removes stale ones in place', function () {
+      DeviceSet = DeviceSetModule({}, silentLog, MockHomebridge, mockVivintApi)
+      const data = windowSensorData()
+      const acc = DeviceSet.createDeviceAccessory(data)
+      acc.addService(new Service.Switch('Basement Shop Window Bypass', 'bypass'))
+      const ds = new DeviceSet()
+      ds.bindAccessory(acc, data)
+      assert.strictEqual(acc.getServiceById(Service.Switch, 'bypass'), undefined)
+    })
+
+    it('adds a bypass switch on wireless sensors, reflects Vivint bypass state, and sends setSensorBypass', async function () {
+      const bypassCalls = []
+      const api = {
+        ...mockVivintApi,
+        setSensorBypass: async (id, bypass) => { bypassCalls.push([id, bypass]) },
+      }
+      DeviceSet = DeviceSetModule({ showSensorBypassSwitches: true, classifySensorsByType: true }, silentLog, MockHomebridge, api)
+      const ds = new DeviceSet()
+      const sensors = [
+        { ...windowSensorData(), Bypassed: VivintDict.ZoneBypass.UNBYPASSED },
+        { ...motionSensorData(), Bypassed: VivintDict.ZoneBypass.FORCE_BYPASSED },
+        { Id: 80, Type: VivintDict.PanelDeviceType.WirelessSensor, EquipmentType: VivintDict.AuxiliaryEquipmentType.WATER, EquipmentCode: 1264, Name: 'Sump Leak', Status: false, Bypassed: 2 },
+      ]
+      for (const s of sensors) {
+        const acc = DeviceSet.createDeviceAccessory(s)
+        ds.bindAccessory(acc, s)
+        assert.ok(acc.getServiceById(Service.Switch, 'bypass'), `bypass switch on ${s.Name}`)
+      }
+
+      const win = ds.devicesById[42]
+      const mot = ds.devicesById[45]
+      const leak = ds.devicesById[80]
+      assert.strictEqual(await win.bypassService.getCharacteristic(Characteristic.On).triggerGet(), false)
+      assert.strictEqual(await mot.bypassService.getCharacteristic(Characteristic.On).triggerGet(), true, 'FORCE_BYPASSED -> on')
+      assert.strictEqual(await leak.bypassService.getCharacteristic(Characteristic.On).triggerGet(), true, 'MANUALLY_BYPASSED -> on')
+
+      // HomeKit toggles bypass on -> calls setSensorBypass(42, true)
+      await win.bypassService.getCharacteristic(Characteristic.On).triggerSet(true)
+      assert.deepStrictEqual(bypassCalls, [[42, true]])
+      assert.strictEqual(await win.bypassService.getCharacteristic(Characteristic.On).triggerGet(), true)
+
+      // PubNub patch clears bypass -> switch updates to false
+      ds.handlePatch = null
+      win.handlePatch({ Id: 42, Bypassed: VivintDict.ZoneBypass.UNBYPASSED })
+      assert.strictEqual(win.bypassService.valueOf(Characteristic.On), false)
+
+      // Failed bypass command propagates error without flipping state
+      api.setSensorBypass = async () => { throw new Error('panel offline') }
+      await assert.rejects(win.bypassService.getCharacteristic(Characteristic.On).triggerSet(true), /panel offline/)
+      assert.strictEqual(await win.bypassService.getCharacteristic(Characteristic.On).triggerGet(), false)
+    })
+  })
+
+  describe('wireless sensor classification by eqt/set (F3)', function () {
+    const waterSensor = () => ({
+      Id: 90,
+      Type: VivintDict.PanelDeviceType.WirelessSensor,
+      EquipmentCode: VivintDict.EquipmentCode.SWS1_SMART_WATER_SENSOR,
+      EquipmentType: VivintDict.AuxiliaryEquipmentType.WATER,
+      SensorType: VivintDict.SensorZoneType.NO_RESPONSE,
+      Name: 'Laundry Water Sensor',
+      Status: false,
+      Tamper: false,
+    })
+
+    it('keeps existing EquipmentCode mapping when classifySensorsByType is off (no re-registration)', function () {
+      DeviceSet = DeviceSetModule({}, silentLog, MockHomebridge, mockVivintApi)
+      assert.strictEqual(DeviceSet.createDeviceAccessory(waterSensor()).context.deviceClassName, 'ContactSensor')
+      assert.strictEqual(DeviceSet.createDeviceAccessory({
+        Id: 91, Type: 'security_sensor_device', EquipmentCode: 4001, SensorType: 1, Name: 'LR Door', Status: false,
+      }), null)
+    })
+
+    it('classifies water -> LeakSensor, fire -> SmokeSensor, CO -> CarbonMonoxideSensor, motion -> MotionSensor, contact/freeze/heat -> ContactSensor, and Z-Wave LR sensors', async function () {
+      DeviceSet = DeviceSetModule({ classifySensorsByType: true }, silentLog, MockHomebridge, mockVivintApi)
+
+      // Water sensor -> LeakSensor (handles snapshot + patch updates)
+      const leakAcc = DeviceSet.createDeviceAccessory(waterSensor())
+      assert.strictEqual(leakAcc.context.deviceClassName, 'LeakSensor')
+      const ds = new DeviceSet()
+      ds.bindAccessory(leakAcc, waterSensor())
+      const leak = ds.devicesById[90]
+      assert.strictEqual(await leak.service.getCharacteristic(Characteristic.LeakDetected).triggerGet(), Characteristic.LeakDetected.LEAK_NOT_DETECTED)
+      leak.handlePatch({ Id: 90, Status: true, Tamper: true })
+      assert.strictEqual(leak.service.valueOf(Characteristic.LeakDetected), Characteristic.LeakDetected.LEAK_DETECTED)
+      assert.strictEqual(leak.service.valueOf(Characteristic.StatusTampered), Characteristic.StatusTampered.TAMPERED)
+
+      // Smoke & CO have EquipmentType=CONTACT (1) on real Vivint panels; SensorType takes priority even with unknown ec
+      const smokeAcc = DeviceSet.createDeviceAccessory({
+        Id: 92, Type: 'wireless_sensor', EquipmentCode: 99991, EquipmentType: 1, SensorType: 9, Name: 'Unknown Smoke', Status: false,
+      })
+      assert.strictEqual(smokeAcc.context.deviceClassName, 'SmokeSensor')
+      assert.strictEqual(smokeAcc.getService(Service.AccessoryInformation).valueOf(Characteristic.Model), 'SmokeSensor')
+
+      const smokeVerAcc = DeviceSet.createDeviceAccessory({
+        Id: 93, Type: 'wireless_sensor', EquipmentCode: 99992, EquipmentType: 1, SensorType: 16, Name: 'Verified Smoke', Status: false,
+      })
+      assert.strictEqual(smokeVerAcc.context.deviceClassName, 'SmokeSensor')
+
+      const coAcc = DeviceSet.createDeviceAccessory({
+        Id: 94, Type: 'wireless_sensor', EquipmentCode: 99993, EquipmentType: 1, SensorType: 14, Name: 'Unknown CO', Status: false,
+      })
+      assert.strictEqual(coAcc.context.deviceClassName, 'CarbonMonoxideSensor')
+
+      // Motion with unknown ec
+      const motAcc = DeviceSet.createDeviceAccessory({
+        Id: 95, Type: 'wireless_sensor', EquipmentCode: 99994, EquipmentType: 2, SensorType: 4, Name: 'Unknown PIR', Status: false,
+      })
+      assert.strictEqual(motAcc.context.deviceClassName, 'MotionSensor')
+
+      // Freeze / Temperature / Emergency / Contact -> ContactSensor
+      for (const eqt of [1, 6, 10, 11]) {
+        const acc = DeviceSet.createDeviceAccessory({
+          Id: 100 + eqt, Type: 'wireless_sensor', EquipmentCode: 99995, EquipmentType: eqt, SensorType: 8, Name: `Sensor ${eqt}`, Status: false,
+        })
+        assert.strictEqual(acc.context.deviceClassName, 'ContactSensor', `eqt ${eqt} -> ContactSensor`)
+      }
+
+      // Z-Wave Long Range security_sensor_device without eqt (vivintpy PR #433)
+      const lrDoor = DeviceSet.createDeviceAccessory({
+        Id: 96, Type: 'security_sensor_device', EquipmentCode: 4001, SensorType: 1, Name: 'Front Door LR', Status: false,
+      })
+      assert.strictEqual(lrDoor.context.deviceClassName, 'ContactSensor')
+      assert.strictEqual(lrDoor.getService(Service.AccessoryInformation).valueOf(Characteristic.Model), 'ContactSensor')
+
+      const lrMotion = DeviceSet.createDeviceAccessory({
+        Id: 97, Type: 'security_sensor_device', EquipmentCode: 4021, SensorType: 4, Name: 'Hall Motion LR', Status: false,
+      })
+      assert.strictEqual(lrMotion.context.deviceClassName, 'MotionSensor')
+
+      // Unused zone slot (set=0 or ec=0) is ignored
+      assert.strictEqual(DeviceSet.createDeviceAccessory({
+        Id: 98, Type: 'wireless_sensor', EquipmentCode: 862, EquipmentType: 1, SensorType: 0, Name: 'Unused Zone', Status: false,
+      }), null)
+      assert.strictEqual(DeviceSet.createDeviceAccessory({
+        Id: 99, Type: 'wireless_sensor', EquipmentCode: 0, EquipmentType: 1, SensorType: 3, Name: 'Other Zone', Status: false,
+      }), null)
+
+      // Fallback to EquipmentCode when eqt/set are both absent (existing fixtures never disappear)
+      assert.strictEqual(DeviceSet.createDeviceAccessory(windowSensorData()).context.deviceClassName, 'ContactSensor')
+      assert.strictEqual(DeviceSet.createDeviceAccessory(motionSensorData()).context.deviceClassName, 'MotionSensor')
     })
   })
 })

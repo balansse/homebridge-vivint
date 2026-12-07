@@ -1098,6 +1098,118 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
       hb2.assertAlive()
       assert.ok(!FATAL_PATTERNS.some((p) => p.test(hb2.log)), hb2.tail(80))
     })
+
+    it('adds and removes panel reboot switch (F1, #148) and sensor bypass switches (F2) in place without re-creating accessories', async function () {
+      await hb2.stop()
+      const getAcc = async (name) => (await hap.accessories()).find((a) => a.name === name)
+      const hasSwitch = (acc) => acc.services.some((s) => s.type === T.Switch)
+
+      // Baseline: both switches off by default
+      await startHb2({})
+      const beforePanel = await waitFor(() => getAcc('Panel'), { message: 'baseline Panel' })
+      const beforeWindow = await waitFor(() => getAcc('Basement Window'), { message: 'baseline Basement Window' })
+      assert.strictEqual(hasSwitch(beforePanel), false, 'no reboot switch by default')
+      assert.strictEqual(hasSwitch(beforeWindow), false, 'no bypass switch by default')
+
+      // Enable both switches -> added in place, same aids
+      await hb2.stop()
+      await startHb2({ showPanelRebootSwitch: true, showSensorBypassSwitches: true })
+      assert.match(hb2.log, /Removing 0 accessories/)
+      assert.match(hb2.log, /Adding 0 accessories/)
+
+      const panelAcc = await waitFor(async () => {
+        const acc = await getAcc('Panel')
+        return acc && hasSwitch(acc) && acc
+      }, { message: 'Panel Reboot switch added' })
+      const windowAcc = await waitFor(async () => {
+        const acc = await getAcc('Basement Window')
+        return acc && hasSwitch(acc) && acc
+      }, { message: 'Basement Window Bypass switch added' })
+      assert.strictEqual(panelAcc.aid, beforePanel.aid, 'Panel not re-created')
+      assert.strictEqual(windowAcc.aid, beforeWindow.aid, 'Basement Window not re-created')
+
+      // Trigger panel reboot switch -> POST /api/systems/13/reboot-panel and auto-reset to 0
+      const rebootsBefore = mock.vivintRequests((r) => r.method === 'POST' && r.path === `/api/systems/${PANEL_ID}/reboot-panel`).length
+      const rebootRef = await hap.find('Panel', T.Switch, T.On)
+      assert.strictEqual(Number((await hap.get(rebootRef)).value), 0)
+      assert.strictEqual((await hap.set(rebootRef, 1)).status, 0)
+      assert.strictEqual(mock.vivintRequests((r) => r.method === 'POST' && r.path === `/api/systems/${PANEL_ID}/reboot-panel`).length, rebootsBefore + 1)
+      await waitFor(async () => Number((await hap.get(rebootRef)).value) === 0, { timeout: 5000, message: 'reboot switch auto-resets off' })
+
+      // Toggle sensor bypass switch -> PUT /api/13/1/sensors/42 { _id: 42, b: 2 }, then PubNub clears it
+      await waitFor(() => mock.pendingSubscribes.length > 0, { message: 'PubNub subscribe ready for bypass test' })
+      const bypassRef = await hap.find('Basement Window', T.Switch, T.On)
+      assert.strictEqual(Number((await hap.get(bypassRef)).value), 0)
+      assert.strictEqual((await hap.set(bypassRef, 1)).status, 0)
+      const bypassPut = mock.vivintRequests((r) => r.method === 'PUT' && r.path === `/api/${PANEL_ID}/${PARTITION_ID}/sensors/42`).pop()
+      assert.deepStrictEqual(JSON.parse(bypassPut.body), { _id: 42, b: 2 })
+      assert.strictEqual(Number((await hap.get(bypassRef)).value), 1)
+
+      mock.pushPubNub({
+        _id: `${PANEL_ID}|${PARTITION_ID}`,
+        t: 'account_partition',
+        da: { plctx: { ts: '2026-11-24T17:00:00.000000' }, d: [{ _id: 42, b: 0 }] },
+      })
+      await waitFor(async () => Number((await hap.get(bypassRef)).value) === 0, { timeout: 5000, message: 'bypass cleared via PubNub' })
+
+      // Disable both switches -> removed in place, same aids
+      await hb2.stop()
+      await startHb2({ showPanelRebootSwitch: false, showSensorBypassSwitches: false })
+      assert.match(hb2.log, /Removing 0 accessories/)
+      assert.match(hb2.log, /Adding 0 accessories/)
+      const afterPanel = await getAcc('Panel')
+      const afterWindow = await getAcc('Basement Window')
+      assert.strictEqual(afterPanel.aid, beforePanel.aid)
+      assert.strictEqual(afterWindow.aid, beforeWindow.aid)
+      assert.strictEqual(hasSwitch(afterPanel), false)
+      assert.strictEqual(hasSwitch(afterWindow), false)
+      hb2.assertAlive()
+      assert.ok(!FATAL_PATTERNS.some((p) => p.test(hb2.log)), hb2.tail(80))
+    })
+
+    it('reclassifies water sensors as LeakSensor and adds Z-Wave LR sensors when classifySensorsByType is on (F3)', async function () {
+      await hb2.stop()
+      const getAcc = async (name) => (await hap.accessories()).find((a) => a.name === name)
+      const svcTypes = (acc) => acc.services.map((s) => s.type)
+
+      mock.extraDevices = [
+        { _id: 43, t: 'wireless_sensor', ec: 1264, eqt: 8, set: 23, n: 'Basement Water Sensor', s: false, b: 0 },
+        { _id: 44, t: 'security_sensor_device', ec: 4021, set: 4, n: 'Hall LR Motion', s: false, b: 0 },
+      ]
+      try {
+        // Off by default: water sensor is ContactSensor, Z-Wave LR sensor is unsupported
+        await startHb2({ classifySensorsByType: false })
+        const waterContact = await waitFor(() => getAcc('Basement Water Sensor'), { message: 'water sensor as ContactSensor' })
+        assert.ok(svcTypes(waterContact).includes(T.ContactSensor))
+        assert.ok(!svcTypes(waterContact).includes(T.LeakSensor))
+        assert.strictEqual(await getAcc('Hall LR Motion'), undefined)
+
+        // Enable classifySensorsByType: water sensor re-registers as LeakSensor, Z-Wave LR becomes MotionSensor
+        await hb2.stop()
+        await startHb2({ classifySensorsByType: true })
+        await waitFor(() => mock.pendingSubscribes.length > 0, { message: 'PubNub ready for LeakSensor' })
+        const waterLeak = await waitFor(async () => {
+          const acc = await getAcc('Basement Water Sensor')
+          return acc && svcTypes(acc).includes(T.LeakSensor) && acc
+        }, { message: 'water sensor reclassified as LeakSensor' })
+        assert.ok(!svcTypes(waterLeak).includes(T.ContactSensor))
+        const lrMotion = await waitFor(() => getAcc('Hall LR Motion'), { message: 'Z-Wave LR MotionSensor' })
+        assert.ok(svcTypes(lrMotion).includes(T.MotionSensor))
+
+        const leakRef = await hap.find('Basement Water Sensor', T.LeakSensor, T.LeakDetected)
+        assert.strictEqual(Number((await hap.get(leakRef)).value), 0)
+        mock.pushPubNub({
+          _id: `${PANEL_ID}|${PARTITION_ID}`,
+          t: 'account_partition',
+          da: { plctx: { ts: '2026-11-24T17:10:00.000000' }, d: [{ _id: 43, s: true }] },
+        })
+        await waitFor(async () => Number((await hap.get(leakRef)).value) === 1, { timeout: 5000, message: 'LeakDetected updated to 1' })
+        hb2.assertAlive()
+        assert.ok(!FATAL_PATTERNS.some((p) => p.test(hb2.log)), hb2.tail(80))
+      } finally {
+        mock.extraDevices = []
+      }
+    })
   })
 
   describe('OAuth + gRPC garage doors (#186, #163)', function () {
@@ -1129,7 +1241,8 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
       if (grpcMock) await grpcMock.stop()
     })
 
-    it('authenticates with OAuth, persists rotated refresh token, and opens/closes garage door via TLS gRPC', async function () {
+    it('authenticates with OAuth, persists rotated refresh token, and controls garage doors and panel via TLS gRPC', async function () {
+      mock.securityStatus = 0
       hbOAuth = new HomebridgeProcess({
         storage: oauthStorage,
         hapPort: oauthHapPort,
@@ -1195,6 +1308,40 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
       grpcMock.override('OpenGarageDoor', { code: grpc.status.UNAUTHENTICATED, details: 'token revoked' })
       assert.strictEqual((await oauthHap.set(garageRef, 0)).status, 0)
       assert.strictEqual(mock.oauthRequests((r) => r.path === '/oauth2/token').length, tokenCallsBefore + 1, 'refreshed once on UNAUTHENTICATED')
+
+      // Panel arm/disarm via TLS gRPC securityprotobuf.v1.Security (A3)
+      await waitFor(() => mock.pendingSubscribes.length > 0, { message: 'OAuth PubNub subscribe ready' })
+      const armedPutsBefore = mock.vivintRequests((r) => r.method === 'PUT' && r.path.endsWith('/armedstates')).length
+      const secCallsBefore = grpcMock.calls.length
+      const panelTargetRef = await oauthHap.find('Panel', T.SecuritySystem, T.SecuritySystemTargetState)
+      const panelCurrRef = await oauthHap.find('Panel', T.SecuritySystem, T.SecuritySystemCurrentState)
+      // Arm Away (1) -> GetSecurityState + ArmSecurity(ARM_STATE_ARMED_AWAY)
+      assert.strictEqual((await oauthHap.set(panelTargetRef, 1)).status, 0)
+      mock.pushPubNub({ _id: PANEL_ID, da: { plctx: { ts: '2026-11-24T18:00:00.000000' }, s: 4 } })
+      await waitFor(async () => Number((await oauthHap.get(panelCurrRef)).value) === 1, { timeout: 5000, message: 'OAuth panel armed away' })
+      // Switch Away -> Stay (0) -> DisarmSecurity + ArmSecurity(ARM_STATE_ARMED_STAY) (reuses cached vendor_device_id)
+      assert.strictEqual((await oauthHap.set(panelTargetRef, 0)).status, 0)
+      // Disarm (3) -> DisarmSecurity
+      assert.strictEqual((await oauthHap.set(panelTargetRef, 3)).status, 0)
+
+      assert.strictEqual(mock.vivintRequests((r) => r.method === 'PUT' && r.path.endsWith('/armedstates')).length, armedPutsBefore, 'REST armedstates not called')
+      const secCalls = grpcMock.calls.slice(secCallsBefore)
+      assert.deepStrictEqual(secCalls.map((c) => c.method), ['GetSecurityState', 'ArmSecurity', 'DisarmSecurity', 'ArmSecurity', 'DisarmSecurity'])
+      assert.strictEqual(secCalls[0].request.system_id, String(PANEL_ID))
+      assert.strictEqual(secCalls[1].request.arm_state, 'ARM_STATE_ARMED_AWAY')
+      assert.strictEqual(secCalls[2].request.vendor_device_id, `urn:vivint:panel:${PANEL_ID}:1`)
+      assert.strictEqual(secCalls[3].request.arm_state, 'ARM_STATE_ARMED_STAY')
+      assert.strictEqual(secCalls[4].request.vendor_device_id, `urn:vivint:panel:${PANEL_ID}:1`)
+
+      // Non-UNIMPLEMENTED security gRPC error does not fall back to REST
+      grpcMock.override('DisarmSecurity', { code: grpc.status.PERMISSION_DENIED, details: 'disarm blocked' })
+      assert.notStrictEqual((await oauthHap.set(panelTargetRef, 3)).status, 0)
+      assert.strictEqual(mock.vivintRequests((r) => r.method === 'PUT' && r.path.endsWith('/armedstates')).length, armedPutsBefore)
+
+      // UNIMPLEMENTED falls back to REST PUT .../armedstates with Bearer token
+      grpcMock.override('DisarmSecurity', { code: grpc.status.UNIMPLEMENTED, details: 'unsupported' })
+      assert.strictEqual((await oauthHap.set(panelTargetRef, 3)).status, 0)
+      assert.strictEqual(mock.vivintRequests((r) => r.method === 'PUT' && r.path.endsWith('/armedstates')).length, armedPutsBefore + 1)
 
       // Never leaked OAuth secrets and made no unexpected outbound TLS connections
       assert.ok(!hbOAuth.log.includes(SENTINELS.oauthRefreshToken), 'initial OAuth refresh token not logged')

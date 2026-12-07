@@ -358,5 +358,90 @@ describe('VivintApi', function () {
       assert.strictEqual(grpcCalls[1].accessToken, 'AT_1')
       assert.strictEqual(grpcCalls[2].accessToken, 'AT_2')
     })
+
+    it('calls security gRPC with Bearer token, retries once on UNAUTHENTICATED, and checks result=true', async function () {
+      const secCalls = []
+      let failUnauthOnce = true
+      let returnFalse = false
+      const securityGrpcCall = async (opts) => {
+        secCalls.push(opts)
+        if (opts.method === 'ArmSecurity' && failUnauthOnce) {
+          failUnauthOnce = false
+          throw new VivintGrpcError('ArmSecurity', GRPC_STATUS.UNAUTHENTICATED, 'token expired')
+        }
+        if (opts.method === 'GetSecurityState') {
+          return { vendor_device_id: 'urn:vivint:panel:13:1', security_state: 'SECURITY_STATE_DISARMED' }
+        }
+        return { result: !returnFalse }
+      }
+
+      VivintApi = VivintApiModule({ authMethod: 'oauth' }, log, { storagePath: tmp, securityGrpcCall })
+      script = [tokenOk('AT_1', 'RT_2'), authOk(), systemInfo, panelLogin]
+      const api = await VivintApi.login({ refreshToken: 'RT_1' })
+
+      const state = await api.getSecurityState()
+      assert.strictEqual(state.vendor_device_id, 'urn:vivint:panel:13:1')
+
+      script = [tokenOk('AT_2', 'RT_3'), authOk()]
+      await api.armSecurity('urn:vivint:panel:13:1', 'ARM_STATE_ARMED_AWAY')
+      assert.strictEqual(secCalls.length, 3)
+      assert.strictEqual(secCalls[1].accessToken, 'AT_1')
+      assert.strictEqual(secCalls[2].accessToken, 'AT_2')
+      assert.strictEqual(secCalls[2].request.disable_entry_delay, false)
+      assert.strictEqual(secCalls[2].request.force_arm, false)
+
+      await api.disarmSecurity('urn:vivint:panel:13:1')
+      assert.strictEqual(secCalls[3].method, 'DisarmSecurity')
+
+      returnFalse = true
+      await assert.rejects(api.armSecurity('urn:vivint:panel:13:1', 'ARM_STATE_ARMED_STAY'), /didn't arm/)
+      await assert.rejects(api.disarmSecurity('urn:vivint:panel:13:1'), /didn't disarm/)
+    })
+
+    it('reboots the panel via POST /api/systems/{panelId}/reboot-panel and rejects non-admin accounts (#148)', async function () {
+      VivintApi = VivintApiModule({ authMethod: 'oauth' }, log, { storagePath: tmp })
+      script = [
+        tokenOk('AT_1', 'RT_2'),
+        { status: 200, body: { u: { mbc: 'ch', system: [{ panid: 13, sn: 'Home', ad: true }] } } },
+        systemInfo,
+        panelLogin,
+      ]
+      const adminApi = await VivintApi.login({ refreshToken: 'RT_1' })
+      assert.strictEqual(adminApi.isAdmin, true)
+      script = [{ status: 200, body: {} }]
+      await adminApi.rebootPanel()
+      const post = calls[calls.length - 1]
+      assert.strictEqual(post.method, 'POST')
+      assert.strictEqual(post.url, 'https://www.vivintsky.com/api/systems/13/reboot-panel')
+      assert.strictEqual(post.headers.Authorization, 'Bearer AT_1')
+
+      // Non-admin account is rejected before sending a POST
+      script = [
+        tokenOk('AT_2', 'RT_3'),
+        { status: 200, body: { u: { mbc: 'ch', system: [{ panid: 13, sn: 'Home', ad: false }] } } },
+        systemInfo,
+        panelLogin,
+      ]
+      const nonAdminApi = await VivintApi.login({ refreshToken: 'RT_2' })
+      assert.strictEqual(nonAdminApi.isAdmin, false)
+      const countBefore = calls.length
+      await assert.rejects(nonAdminApi.rebootPanel(), /admin permission/)
+      assert.strictEqual(calls.length, countBefore)
+    })
+
+    it('sends sensor bypass PUT with _id and ZoneBypass enum value (2/0)', async function () {
+      VivintApi = VivintApiModule({ authMethod: 'oauth' }, log, { storagePath: tmp })
+      script = [tokenOk('AT_1', 'RT_2'), authOk(), systemInfo, panelLogin]
+      const api = await VivintApi.login({ refreshToken: 'RT_1' })
+
+      script = [{ status: 200, body: '' }, { status: 200, body: '' }]
+      await api.setSensorBypass(42, true)
+      assert.strictEqual(calls[calls.length - 1].method, 'PUT')
+      assert.strictEqual(calls[calls.length - 1].url, 'https://www.vivintsky.com/api/13/1/sensors/42')
+      assert.deepStrictEqual(JSON.parse(calls[calls.length - 1].body), { _id: 42, b: 2 })
+
+      await api.setSensorBypass(42, false)
+      assert.deepStrictEqual(JSON.parse(calls[calls.length - 1].body), { _id: 42, b: 0 })
+    })
   })
 })

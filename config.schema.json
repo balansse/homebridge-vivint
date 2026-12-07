@@ -16,12 +16,12 @@
       },
         "authMethod": {
             "title": "Authentication method",
-            "description": "Use 'OAuth' for garage door open/close control (Vivint retired the legacy garage endpoint) and for authenticator-app 2FA. Click 'Generate New Refresh Token' above after switching methods so your refresh token matches, then Save and restart Homebridge.",
+            "description": "Use 'OAuth' for garage door open/close control (Vivint retired the legacy garage endpoint), gRPC panel arm/disarm, and authenticator-app 2FA. Click 'Generate New Refresh Token' above after switching methods so your refresh token matches, then Save and restart Homebridge.",
             "type": "string",
             "default": "legacy",
             "oneOf": [
                 { "title": "Legacy session cookie (default)", "enum": ["legacy"] },
-                { "title": "OAuth (required for garage doors & authenticator-app 2FA)", "enum": ["oauth"] }
+                { "title": "OAuth (required for garage doors, gRPC arming & authenticator-app 2FA)", "enum": ["oauth"] }
             ]
         },
         "refreshToken": {
@@ -56,6 +56,7 @@
                 "garage_door_device",
                 "camera_device",
                 "wireless_sensor",
+                "security_sensor_device",
                 "phillips_hue_bridge_device",
                 "multilevel_switch_device"
               ]
@@ -66,6 +67,24 @@
           "title": "Show device list",
           "description": "Shows data for all configured Vivint devices in the log",
           "type": "boolean"
+        },
+        "showPanelRebootSwitch": {
+          "title": "Show panel reboot switch",
+          "description": "Adds a momentary 'Reboot' switch to the Vivint panel accessory that reboots the panel and turns itself back off after 1 second (requires an admin Vivint account). Toggling this updates the panel accessory in place without re-creating it.",
+          "type": "boolean",
+          "default": false
+        },
+        "showSensorBypassSwitches": {
+          "title": "Show sensor bypass switches",
+          "description": "Adds a 'Bypass' switch to each wireless sensor accessory so you can bypass or unbypass zones from HomeKit (reflects manual and force bypasses from Vivint). Toggling this updates existing sensor accessories in place without re-creating them.",
+          "type": "boolean",
+          "default": false
+        },
+        "classifySensorsByType": {
+          "title": "Classify wireless sensors by Vivint sensor/equipment type",
+          "description": "Classifies wireless and Z-Wave Long Range security sensors by Vivint's equipment type (eqt) and sensor type (set), matching Home Assistant's Vivint integration: maps water/flood sensors to HomeKit Leak Sensors and recognizes newer or unknown sensor models automatically. Note: turning this on will remove and re-add any existing sensor whose HomeKit type changes (for example, water sensors moving from Contact Sensor to Leak Sensor), so you will need to re-assign their room and automations in Apple Home.",
+          "type": "boolean",
+          "default": false
         },
         "disableCameras": {
           "title": "Disable cameras",

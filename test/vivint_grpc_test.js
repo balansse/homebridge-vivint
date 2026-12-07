@@ -3,9 +3,12 @@ const grpc = require('@grpc/grpc-js')
 const { describeError } = require('../lib/http.js')
 const {
   GRPC_STATUS,
+  SECURITY_ARM_STATE,
   VivintGrpcError,
   loadGarageProto,
+  loadSecurityProto,
   callGarageService,
+  callSecurityService,
 } = require('../lib/vivint_grpc.js')
 
 describe('vivint_grpc (garageprotobuf.v1.Garage)', function () {
@@ -128,6 +131,160 @@ describe('vivint_grpc (garageprotobuf.v1.Garage)', function () {
         const desc = describeError(err)
         assert.strictEqual(desc, 'OpenGarageDoor failed: PERMISSION_DENIED: remote close disabled')
         assert.ok(!desc.includes('SUPER_SECRET_TOKEN'))
+        return true
+      }
+    )
+  })
+})
+
+describe('vivint_grpc (securityprotobuf.v1.Security)', function () {
+  let server
+  let endpoint
+  let received = []
+  let handlers = {}
+
+  before(async function () {
+    const { Security } = loadSecurityProto()
+    server = new grpc.Server()
+    server.addService(Security.service, {
+      GetSecurityState(call, callback) {
+        received.push({ method: 'GetSecurityState', request: call.request, metadata: call.metadata.getMap() })
+        if (handlers.GetSecurityState) return handlers.GetSecurityState(call, callback)
+        callback(null, {
+          vendor_device_id: 'urn:vivint:panel:1234567890123456:1',
+          security_state: 'SECURITY_STATE_DISARMED',
+          ready_to_arm: true,
+          last_updated: { seconds: '1700000000', nanos: 0 },
+          zones_in_alarm: [],
+        })
+      },
+      ArmSecurity(call, callback) {
+        received.push({ method: 'ArmSecurity', request: call.request, metadata: call.metadata.getMap() })
+        if (handlers.ArmSecurity) return handlers.ArmSecurity(call, callback)
+        callback(null, { result: true })
+      },
+      DisarmSecurity(call, callback) {
+        received.push({ method: 'DisarmSecurity', request: call.request, metadata: call.metadata.getMap() })
+        if (handlers.DisarmSecurity) return handlers.DisarmSecurity(call, callback)
+        callback(null, { result: true })
+      },
+      TriggerAlarm(call, callback) {
+        received.push({ method: 'TriggerAlarm', request: call.request, metadata: call.metadata.getMap() })
+        callback(null, {})
+      },
+    })
+
+    const port = await new Promise((resolve, reject) => {
+      server.bindAsync('127.0.0.1:0', grpc.ServerCredentials.createInsecure(), (err, boundPort) => {
+        if (err) reject(err)
+        else resolve(boundPort)
+      })
+    })
+    endpoint = `127.0.0.1:${port}`
+  })
+
+  beforeEach(() => {
+    received = []
+    handlers = {}
+  })
+
+  after(async function () {
+    if (server) {
+      await new Promise((resolve) => server.tryShutdown(() => resolve()))
+    }
+  })
+
+  it('sends GetSecurityState with 16-digit int64 system_id and Bearer/system metadata', async function () {
+    const res = await callSecurityService({
+      method: 'GetSecurityState',
+      request: { system_id: '1234567890123456' },
+      accessToken: 'SECRET_SEC_TOKEN',
+      systemId: 1234567890123456,
+      endpoint,
+      credentials: grpc.credentials.createInsecure(),
+    })
+
+    assert.strictEqual(res.vendor_device_id, 'urn:vivint:panel:1234567890123456:1')
+    assert.strictEqual(res.security_state, 'SECURITY_STATE_DISARMED')
+    assert.strictEqual(res.ready_to_arm, true)
+    assert.strictEqual(received[0].request.system_id, '1234567890123456')
+    assert.strictEqual(received[0].metadata.authorization, 'Bearer SECRET_SEC_TOKEN')
+    assert.strictEqual(received[0].metadata['x-viv-system-id'], '1234567890123456')
+  })
+
+  it('sends ArmSecurity (STAY=2, AWAY=3) and DisarmSecurity with vendor_device_id', async function () {
+    const proto = loadSecurityProto()
+    const armEnum = proto.ArmSecurityRequest.type.enumType.find((e) => e.name === 'ArmState')
+    assert.strictEqual(armEnum.value.find((v) => v.name === 'ARM_STATE_ARMED_STAY').number, 2)
+    assert.strictEqual(armEnum.value.find((v) => v.name === 'ARM_STATE_ARMED_AWAY').number, 3)
+
+    const vendorId = 'urn:vivint:panel:13:1'
+    const stayRes = await callSecurityService({
+      method: 'ArmSecurity',
+      request: {
+        vendor_device_id: vendorId,
+        arm_state: SECURITY_ARM_STATE.ARMED_STAY,
+        disable_entry_delay: false,
+        force_arm: false,
+      },
+      accessToken: 'AT_1',
+      systemId: 13,
+      endpoint,
+      credentials: grpc.credentials.createInsecure(),
+    })
+    assert.strictEqual(stayRes.result, true)
+
+    const awayRes = await callSecurityService({
+      method: 'ArmSecurity',
+      request: {
+        vendor_device_id: vendorId,
+        arm_state: SECURITY_ARM_STATE.ARMED_AWAY,
+        disable_entry_delay: false,
+        force_arm: false,
+      },
+      accessToken: 'AT_1',
+      systemId: 13,
+      endpoint,
+      credentials: grpc.credentials.createInsecure(),
+    })
+    assert.strictEqual(awayRes.result, true)
+
+    const disarmRes = await callSecurityService({
+      method: 'DisarmSecurity',
+      request: { vendor_device_id: vendorId },
+      accessToken: 'AT_1',
+      systemId: 13,
+      endpoint,
+      credentials: grpc.credentials.createInsecure(),
+    })
+    assert.strictEqual(disarmRes.result, true)
+
+    assert.strictEqual(received[0].method, 'ArmSecurity')
+    assert.strictEqual(received[0].request.arm_state, 'ARM_STATE_ARMED_STAY')
+    assert.strictEqual(received[0].request.disable_entry_delay, false)
+    assert.strictEqual(received[0].request.force_arm, false)
+    assert.strictEqual(received[1].request.arm_state, 'ARM_STATE_ARMED_AWAY')
+    assert.strictEqual(received[2].method, 'DisarmSecurity')
+    assert.strictEqual(received[2].request.vendor_device_id, vendorId)
+  })
+
+  it('wraps security gRPC errors in VivintGrpcError without leaking tokens', async function () {
+    handlers.ArmSecurity = (call, cb) => {
+      cb({ code: GRPC_STATUS.FAILED_PRECONDITION, details: 'zone open' })
+    }
+    await assert.rejects(
+      callSecurityService({
+        method: 'ArmSecurity',
+        request: { vendor_device_id: 'urn:vivint:panel:13:1', arm_state: SECURITY_ARM_STATE.ARMED_AWAY },
+        accessToken: 'TOP_SECRET_ACCESS_TOKEN',
+        systemId: 13,
+        endpoint,
+        credentials: grpc.credentials.createInsecure(),
+      }),
+      (err) => {
+        assert.ok(err instanceof VivintGrpcError)
+        assert.strictEqual(err.grpcCode, GRPC_STATUS.FAILED_PRECONDITION)
+        assert.ok(!describeError(err).includes('TOP_SECRET_ACCESS_TOKEN'))
         return true
       }
     )
