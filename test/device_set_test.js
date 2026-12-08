@@ -59,7 +59,7 @@ class MockService {
 
 const Service = {}
 for (const name of ['AccessoryInformation', 'Battery', 'ContactSensor', 'MotionSensor',
-  'OccupancySensor', 'SmokeSensor', 'CarbonMonoxideSensor', 'LeakSensor', 'LockMechanism', 'SecuritySystem', 'Switch']) {
+  'OccupancySensor', 'SmokeSensor', 'CarbonMonoxideSensor', 'LeakSensor', 'LockMechanism', 'SecuritySystem', 'Switch', 'Thermostat', 'Fan']) {
   Service[name] = class extends MockService {}
   Object.defineProperty(Service[name], 'name', { value: name })
 }
@@ -109,9 +109,17 @@ const Characteristic = {
   LockTargetState: { name: 'LockTargetState', UNSECURED: 0, SECURED: 1 },
   SecuritySystemCurrentState: { name: 'SecuritySystemCurrentState', STAY_ARM: 0, AWAY_ARM: 1, NIGHT_ARM: 2, DISARMED: 3, ALARM_TRIGGERED: 4 },
   SecuritySystemTargetState: { name: 'SecuritySystemTargetState', STAY_ARM: 0, AWAY_ARM: 1, NIGHT_ARM: 2, DISARM: 3 },
+  CurrentHeatingCoolingState: { name: 'CurrentHeatingCoolingState', OFF: 0, HEAT: 1, COOL: 2 },
+  TargetHeatingCoolingState: { name: 'TargetHeatingCoolingState', OFF: 0, HEAT: 1, COOL: 2, AUTO: 3 },
+  CurrentTemperature: { name: 'CurrentTemperature' },
+  TargetTemperature: { name: 'TargetTemperature' },
+  CurrentRelativeHumidity: { name: 'CurrentRelativeHumidity' },
+  CoolingThresholdTemperature: { name: 'CoolingThresholdTemperature' },
+  HeatingThresholdTemperature: { name: 'HeatingThresholdTemperature' },
+  TemperatureDisplayUnits: { name: 'TemperatureDisplayUnits', CELSIUS: 0, FAHRENHEIT: 1 },
 }
 
-const Categories = { OTHER: 1, SECURITY_SYSTEM: 11, DOOR_LOCK: 6, DOOR: 12, WINDOW: 13, SENSOR: 10, IP_CAMERA: 17, VIDEO_DOORBELL: 18 }
+const Categories = { OTHER: 1, SECURITY_SYSTEM: 11, DOOR_LOCK: 6, DOOR: 12, WINDOW: 13, SENSOR: 10, THERMOSTAT: 9, IP_CAMERA: 17, VIDEO_DOORBELL: 18 }
 
 const MockHomebridge = {
   platformAccessory: MockPlatformAccessory,
@@ -661,6 +669,184 @@ describe('DeviceSet', function () {
         assert.strictEqual(DeviceSet.createDeviceAccessory({ Id: 500, Type: type, Name: type }), null)
       }
       assert.deepStrictEqual(infoLogs, [])
+    })
+  })
+
+  describe('wireless sensor chime switches (vivintpy PR #436)', function () {
+    it('omits chime switch by default, adds it in place when enabled, preserves sound, and removes stale switch when off', async function () {
+      const chimeCalls = []
+      const api = {
+        ...mockVivintApi,
+        setSensorChime: async (id, chime) => { chimeCalls.push([id, chime]) },
+      }
+      const sensorData = () => ({ ...windowSensorData(), ChimeEnabled: false, Chime: 5 })
+
+      // Default off: no chime switch
+      DeviceSet = DeviceSetModule({}, silentLog, MockHomebridge, api)
+      const acc = DeviceSet.createDeviceAccessory(sensorData())
+      const sensorId = sensorData().Id
+      let ds = new DeviceSet()
+      ds.bindAccessory(acc, sensorData())
+      assert.strictEqual(ds.devicesById[sensorId].chimeService, null)
+
+      // Enable showSensorChimeSwitches: adds switch in place
+      DeviceSet = DeviceSetModule({ showSensorChimeSwitches: true }, silentLog, MockHomebridge, api)
+      ds = new DeviceSet()
+      ds.bindAccessory(acc, sensorData())
+      const dev = ds.devicesById[sensorId]
+      assert.ok(dev.chimeService)
+      const onChar = dev.chimeService.getCharacteristic(Characteristic.On)
+      assert.strictEqual(await onChar.triggerGet(), false)
+
+      // Turning ON sends saved Chime=5
+      await onChar.triggerSet(true)
+      assert.deepStrictEqual(chimeCalls[0], [sensorId, 5])
+      assert.strictEqual(await onChar.triggerGet(), true)
+
+      // Turning OFF sends null (chime_enabled: false)
+      await onChar.triggerSet(false)
+      assert.deepStrictEqual(chimeCalls[1], [sensorId, null])
+      assert.strictEqual(await onChar.triggerGet(), false)
+
+      // Patch reporting a new Chime clears _sentChime so turning ON uses panel's reported sound
+      dev.handlePatch({ Id: sensorId, Chime: 8, ChimeEnabled: false })
+      await onChar.triggerSet(true)
+      assert.deepStrictEqual(chimeCalls[2], [sensorId, 8])
+
+      // Turning ON when no valid sound is present falls back to Traditional Doorbell (1)
+      dev.handleSnapshot({ ...windowSensorData(), ChimeEnabled: false, Chime: 99 })
+      await onChar.triggerSet(true)
+      assert.deepStrictEqual(chimeCalls[3], [sensorId, 1])
+
+      // Disabling removes cached chime switch in place
+      DeviceSet = DeviceSetModule({ showSensorChimeSwitches: false }, silentLog, MockHomebridge, api)
+      ds = new DeviceSet()
+      ds.bindAccessory(acc, sensorData())
+      assert.strictEqual(ds.devicesById[sensorId].chimeService, null)
+      assert.strictEqual(acc.getServiceById(Service.Switch, 'chime'), undefined)
+    })
+
+    it('skips chime switch on wireless sensors that do not report ChimeEnabled', function () {
+      DeviceSet = DeviceSetModule({ showSensorChimeSwitches: true }, silentLog, MockHomebridge, mockVivintApi)
+      const acc = DeviceSet.createDeviceAccessory(windowSensorData())
+      const ds = new DeviceSet()
+      ds.bindAccessory(acc, windowSensorData())
+      assert.strictEqual(ds.devicesById[windowSensorData().Id].chimeService, null)
+    })
+  })
+
+  describe('panel changed_by / history lookup, thermostat modes, and device metadata (vivintpy parity)', function () {
+    it('tracks account_system arm/disarm attribution and resolves panel keyfob via /history', async function () {
+      const infoLogs = []
+      const log = Object.assign(() => {}, { debug() {}, info: (...a) => infoLogs.push(a.join(' ')), warn() {}, error() {} })
+      let historyCalls = 0
+      const api = {
+        ...mockVivintApi,
+        getHistory: async () => {
+          historyCalls += 1
+          if (historyCalls === 1) return []
+          return [{
+            Icon: 'armed_away',
+            Message: 'Your home was armed from the Front Keyfob',
+            Timestamp: '2026-12-08T10:00:01.000000',
+            PanelContext: { DeviceName: 'Front Keyfob' },
+          }]
+        },
+      }
+      DeviceSet = DeviceSetModule({}, log, MockHomebridge, api)
+      const panelData = { Id: 1, Type: 'primary_touch_link_device', Name: 'Home Panel', Status: 0, PanelType: 2 }
+      const panelAcc = DeviceSet.createDeviceAccessory(panelData)
+      assert.strictEqual(panelAcc.getService(Service.AccessoryInformation).valueOf(Characteristic.Model), 'Smart Hub')
+
+      const skyAcc = DeviceSet.createDeviceAccessory({ ...panelData, Id: 2, PanelType: 1 })
+      assert.strictEqual(skyAcc.getService(Service.AccessoryInformation).valueOf(Characteristic.Model), 'Sky Control')
+
+      const ds = new DeviceSet()
+      ds.historyRetryDelaysMs = [10, 10]
+      ds.bindAccessory(panelAcc, panelData)
+
+      // Mapped seca -> SecurityStateHistory_Armed with Name='panel' triggers history lookup
+      ds.handleMessage({
+        Type: 'account_system',
+        Operation: 'u',
+        PanelId: mockVivintApi.panelId,
+        Data: {
+          SecurityStateHistory_Armed: {
+            Name: 'panel',
+            Status: VivintDict.SecurityState.ARMED_AWAY,
+            Timestamp: '2026-12-08T10:00:00',
+          },
+        },
+      })
+      assert.strictEqual(ds.devicesById[1].changedBy, 'panel')
+
+      await new Promise((r) => setTimeout(r, 60))
+      assert.strictEqual(historyCalls, 2)
+      assert.strictEqual(ds.devicesById[1].changedBy, 'Front Keyfob')
+      assert.strictEqual(ds.devicesById[1].changedByMessage, 'Your home was armed from the Front Keyfob')
+      assert.ok(infoLogs.some((l) => l.includes('Front Keyfob')))
+
+      // Mapped secd -> Second with user name updates changedBy immediately
+      ds.handleMessage({
+        Type: 'account_system',
+        Operation: 'u',
+        PanelId: mockVivintApi.panelId,
+        Data: {
+          Second: {
+            Name: 'Alice',
+            Status: VivintDict.SecurityState.DISARMED,
+            Timestamp: '2026-12-08T10:05:00',
+            UserId: 'user-1',
+          },
+        },
+      })
+      assert.strictEqual(ds.devicesById[1].changedBy, 'Alice')
+      ds.destroy()
+    })
+
+    it('maps all vivintpy thermostat OperatingModes and CAMERA_INFO_MAP model labels', function () {
+      DeviceSet = DeviceSetModule({}, silentLog, MockHomebridge, mockVivintApi)
+      const camAcc = DeviceSet.createDeviceAccessory({
+        Id: 50,
+        Type: 'camera_device',
+        ActualType: 'vivint_odc400_camera_device',
+        Name: 'Backyard',
+      })
+      assert.strictEqual(camAcc.getService(Service.AccessoryInformation).valueOf(Characteristic.Manufacturer), 'Vivint')
+      assert.strictEqual(camAcc.getService(Service.AccessoryInformation).valueOf(Characteristic.Model), 'Outdoor Camera Pro Gen 2 (ODC400)')
+
+      const thermData = {
+        Id: 60,
+        Type: 'thermostat_device',
+        Name: 'Hallway',
+        Value: 21,
+        HeatSetPoint: 20,
+        CoolSetPoint: 24,
+        OperatingMode: 0,
+        OperatingState: 0,
+        Humidity: 45,
+        FanState: 0,
+        TemperatureCelsius: true,
+      }
+      const thermAcc = DeviceSet.createDeviceAccessory(thermData)
+      const ds = new DeviceSet()
+      ds.bindAccessory(thermAcc, thermData)
+      const therm = ds.devicesById[60]
+
+      const cases = [
+        [VivintDict.OperatingModes.EMERG_HEAT, Characteristic.TargetHeatingCoolingState.HEAT],
+        [VivintDict.OperatingModes.FURNACE, Characteristic.TargetHeatingCoolingState.HEAT],
+        [VivintDict.OperatingModes.ENERGY_SAVE_HEAT, Characteristic.TargetHeatingCoolingState.HEAT],
+        [VivintDict.OperatingModes.ENERGY_SAVE_COOL, Characteristic.TargetHeatingCoolingState.COOL],
+        [VivintDict.OperatingModes.AUTO_CHANGEOVER, Characteristic.TargetHeatingCoolingState.AUTO],
+        [VivintDict.OperatingModes.AWAY, Characteristic.TargetHeatingCoolingState.AUTO],
+        [VivintDict.OperatingModes.ECO, Characteristic.TargetHeatingCoolingState.AUTO],
+        [VivintDict.OperatingModes.FAN_ONLY, Characteristic.TargetHeatingCoolingState.OFF],
+      ]
+      for (const [mode, expected] of cases) {
+        therm.data.OperatingMode = mode
+        assert.strictEqual(therm.getOperatingMode(), expected, `OperatingMode ${mode}`)
+      }
     })
   })
 })

@@ -1443,6 +1443,131 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
       await hbOAuth.stop()
     })
 
+    it('controls Beam camera switches, wireless sensor chime, panel alarm/update switches, and changed_by history end-to-end', async function () {
+      const prevCamOverride = mock.deviceOverrides[70]
+      const prevSensorOverride = mock.deviceOverrides[42]
+      mock.deviceOverrides[70] = {
+        cpri: false,
+        cex: false,
+        deter_on_duty: false,
+        fea: { deter: true },
+        caca: [{ t: 1, ca: [15, 36, 45, 62] }],
+        cetu: ['rtsp://127.0.0.1:9/tls-hd'],
+        cetus: ['rtsp://127.0.0.1:9/tls-sd'],
+      }
+      mock.deviceOverrides[42] = { che: false, ch: 5 }
+      mock.updateAvailable = true
+      mock.historyEvents = [{
+        icon: 'armed_away',
+        me: 'Your home was armed from the Garage Keyfob',
+        ts: '2026-12-08T10:00:01.000000',
+        pnlctx: { dn: 'Garage Keyfob' },
+      }]
+
+      const beamBefore = grpcMock.calls.length
+      try {
+        hbOAuth = new HomebridgeProcess({
+          storage: oauthStorage,
+          hapPort: oauthHapPort,
+          mockPort,
+          grpcMockPort,
+          certPath: certs.cert,
+          platformConfig: {
+            authMethod: 'oauth',
+            refreshToken: SENTINELS.oauthRefreshToken,
+            cameraStreamSource: 'external',
+            showCameraPrivacySwitches: true,
+            showCameraDeterSwitches: true,
+            showCameraChimeExtenderSwitches: true,
+            showCameraRebootSwitches: true,
+            showSensorChimeSwitches: true,
+            showPanelTriggerAlarmSwitch: true,
+            showPanelUpdateSwitch: true,
+          },
+        })
+        hbOAuth.start()
+
+        await waitFor(() => /Adding 0 accessories/.test(hbOAuth.log), { timeout: 60000, message: 'OAuth vivintpy switches bootstrap' })
+        await waitFor(() => mock.pendingSubscribes.length > 0, { message: 'OAuth vivintpy PubNub ready' })
+
+        // Helper to locate a specific Switch service by its display name on an accessory
+        const findNamedSwitch = async (accName, switchSuffix) => {
+          const accs = await oauthHap.accessories()
+          const acc = accs.find((a) => a.services.some((s) => s.type === T.AccessoryInformation && s.characteristics.some((c) => c.type === T.Name && c.value === accName)))
+          assert.ok(acc, `accessory ${accName} not found`)
+          const svc = acc.services.find((s) => s.type === T.Switch && s.characteristics.some((c) => c.type === T.Name && String(c.value).endsWith(switchSuffix)))
+          assert.ok(svc, `switch ending with "${switchSuffix}" not found on ${accName}`)
+          const onChar = svc.characteristics.find((c) => c.type === T.On)
+          return { aid: acc.aid, iid: onChar.iid }
+        }
+
+        // Camera Beam gRPC switches
+        const privacyRef = await findNamedSwitch('Front Doorbell', 'Privacy Mode')
+        const deterRef = await findNamedSwitch('Front Doorbell', 'Deter Mode')
+        const chimeExtRef = await findNamedSwitch('Front Doorbell', 'Chime Extender')
+        const camRebootRef = await findNamedSwitch('Front Doorbell', 'Reboot')
+        assert.strictEqual((await oauthHap.set(privacyRef, true)).status, 0)
+        assert.strictEqual((await oauthHap.set(deterRef, true)).status, 0)
+        assert.strictEqual((await oauthHap.set(chimeExtRef, true)).status, 0)
+        assert.strictEqual((await oauthHap.set(camRebootRef, true)).status, 0)
+
+        const beamCalls = grpcMock.calls.slice(beamBefore)
+        assert.deepStrictEqual(beamCalls.map((c) => c.method), [
+          'SetCameraPrivacyMode',
+          'SetDeterOverride',
+          'SetUseAsDoorbellChimeExtender',
+          'RebootCamera',
+        ])
+        assert.strictEqual(beamCalls[0].request.device_id, 70)
+        assert.strictEqual(beamCalls[0].request.privacy_mode, true)
+        assert.ok(beamCalls[0].metadata.token.startsWith(SENTINELS.oauthAccessPrefix))
+        assert.strictEqual(beamCalls[1].request.enabled, true)
+        assert.strictEqual(beamCalls[2].request.use_as_doorbell_chime_extender, true)
+        assert.strictEqual(beamCalls[3].request.device_type, 'camera_device')
+
+        // Wireless sensor chime switch via sensor-api/v2
+        const sensorChimeRef = await findNamedSwitch('Basement Window', 'Chime')
+        assert.strictEqual((await oauthHap.set(sensorChimeRef, true)).status, 0)
+        assert.strictEqual((await oauthHap.set(sensorChimeRef, false)).status, 0)
+        const chimePuts = mock.vivintRequests((r) => r.method === 'PUT' && r.path === `/sensor-api/v2/system/${PANEL_ID}/sensors/42`)
+        assert.strictEqual(chimePuts.length, 2)
+        assert.deepStrictEqual(JSON.parse(chimePuts[0].body), { chime: 5 })
+        assert.deepStrictEqual(JSON.parse(chimePuts[1].body), { chime_enabled: false })
+
+        // Panel Trigger Alarm & Firmware Update switches
+        const triggerRef = await findNamedSwitch('Panel', 'Trigger Alarm')
+        const updateRef = await findNamedSwitch('Panel', 'Firmware Update')
+        assert.strictEqual((await oauthHap.set(triggerRef, true)).status, 0)
+        assert.strictEqual((await oauthHap.set(updateRef, true)).status, 0)
+        assert.strictEqual(mock.vivintRequests((r) => r.method === 'POST' && r.path === `/api/${PANEL_ID}/${PARTITION_ID}/alarm`).length, 1)
+        assert.strictEqual(mock.vivintRequests((r) => r.method === 'GET' && r.path === `/api/systems/${PANEL_ID}/system-update`).length, 1)
+        assert.strictEqual(mock.vivintRequests((r) => r.method === 'POST' && r.path === `/api/systems/${PANEL_ID}/system-update`).length, 1)
+
+        // PubNub account_system seca -> resolves keyfob via /history
+        mock.pushPubNub({
+          t: 'account_system',
+          op: 'u',
+          panid: PANEL_ID,
+          da: { seca: { n: 'panel', s: 4, ts: '2026-12-08T10:00:00' } },
+        })
+        await waitFor(() => hbOAuth.log.includes('Your home was armed from the Garage Keyfob'), {
+          timeout: 5000,
+          message: 'history changed_by logged',
+        })
+
+        // Never leaked tokens
+        assert.ok(!hbOAuth.log.includes(SENTINELS.oauthAccessPrefix), 'OAuth access token not logged')
+        assert.ok(!FATAL_PATTERNS.some((p) => p.test(hbOAuth.log)), hbOAuth.tail(80))
+        await hbOAuth.stop()
+      } finally {
+        if (prevCamOverride === undefined) delete mock.deviceOverrides[70]
+        else mock.deviceOverrides[70] = prevCamOverride
+        if (prevSensorOverride === undefined) delete mock.deviceOverrides[42]
+        else mock.deviceOverrides[42] = prevSensorOverride
+        mock.historyEvents = []
+      }
+    })
+
     it('reports a legacy s=... cookie mismatch clearly when authMethod is oauth', async function () {
       hbOAuth = new HomebridgeProcess({
         storage: oauthStorage,

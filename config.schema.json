@@ -16,12 +16,12 @@
       },
         "authMethod": {
             "title": "Authentication method",
-            "description": "Use 'OAuth' for garage door open/close control (Vivint retired the legacy garage endpoint), gRPC panel arm/disarm, and authenticator-app 2FA. Click 'Generate New Refresh Token' above after switching methods so your refresh token matches, then Save and restart Homebridge.",
+            "description": "Use 'OAuth' for garage door open/close control (Vivint retired the legacy garage endpoint), gRPC panel arm/disarm, Beam gRPC camera controls (privacy mode, deter mode, chime extender, camera reboot), and authenticator-app 2FA. Click 'Generate New Refresh Token' above after switching methods so your refresh token matches, then Save and restart Homebridge.",
             "type": "string",
             "default": "legacy",
             "oneOf": [
                 { "title": "Legacy session cookie (default)", "enum": ["legacy"] },
-                { "title": "OAuth (required for garage doors, gRPC arming & authenticator-app 2FA)", "enum": ["oauth"] }
+                { "title": "OAuth (required for garage doors, gRPC arming, camera switches & authenticator-app 2FA)", "enum": ["oauth"] }
             ]
         },
         "refreshToken": {
@@ -74,9 +74,27 @@
           "type": "boolean",
           "default": false
         },
+        "showPanelTriggerAlarmSwitch": {
+          "title": "Show panel trigger alarm switch (caution)",
+          "description": "WARNING: Turning this switch on immediately triggers an emergency alarm on your Vivint panel (including siren and central monitoring dispatch if monitored). Adds a momentary 'Trigger Alarm' switch to the panel accessory that resets off after 1 second. Leave off unless you intentionally want panic alarm triggering in HomeKit. Updates in place without re-creating the panel.",
+          "type": "boolean",
+          "default": false
+        },
+        "showPanelUpdateSwitch": {
+          "title": "Show panel firmware update switch",
+          "description": "Adds a 'Firmware Update' switch to the Vivint panel accessory (requires an admin Vivint account). Reflects active firmware downloads/installs; turning it on checks Vivint for an available panel software update and starts installation if one is available. Updates in place without re-creating the panel.",
+          "type": "boolean",
+          "default": false
+        },
         "showSensorBypassSwitches": {
           "title": "Show sensor bypass switches",
           "description": "Adds a 'Bypass' switch to each wireless sensor accessory so you can bypass or unbypass zones from HomeKit (reflects manual and force bypasses from Vivint). Toggling this updates existing sensor accessories in place without re-creating them.",
+          "type": "boolean",
+          "default": false
+        },
+        "showSensorChimeSwitches": {
+          "title": "Show sensor chime switches",
+          "description": "Adds a 'Chime' switch to each wireless sensor accessory that reports chime state, allowing you to mute or re-enable its open chime from HomeKit while keeping its configured chime sound on the panel. Toggling this updates existing sensor accessories in place without re-creating them.",
           "type": "boolean",
           "default": false
         },
@@ -91,10 +109,45 @@
           "description": "If checked, camera video feeds would not appear in Homebridge.",
           "type": "boolean"
         },
+        "cameraStreamSource": {
+          "title": "Camera stream source",
+          "description": "Where camera live view, snapshots, and HKSV read RTSP streams from. 'Panel' (default) streams through the local Vivint panel. 'Direct' connects directly to each camera's LAN IP when available (falling back to Panel for cameras without direct access or Ping CS6022 cameras). 'External' streams through Vivint's cloud over TLS (rtsps://, falling back to plain external URL if absent).",
+          "type": "string",
+          "default": "panel",
+          "oneOf": [
+            { "title": "Panel (local via Vivint panel, default)", "enum": ["panel"] },
+            { "title": "Direct (local directly from camera, fallback to panel)", "enum": ["direct"] },
+            { "title": "External (Vivint cloud over TLS / rtsps)", "enum": ["external"] }
+          ]
+        },
         "useExternalVideoStreams": {
-          "title": "Use external video streams",
-          "description": "Stream camera feeds from Vivint servers instead of streaming directly from the Panel.",
+          "title": "Use external video streams (legacy toggle)",
+          "description": "Legacy shortcut for 'Camera stream source = External' (now uses Vivint's cloud TLS stream rtsps:// when available). Ignored if 'Camera stream source' is explicitly set.",
           "type": "boolean"
+        },
+        "showCameraPrivacySwitches": {
+          "title": "Show camera privacy mode switches",
+          "description": "Adds a 'Privacy Mode' switch to cameras that advertise privacy-mode support (requires authMethod 'oauth' and an admin Vivint account). Updates existing camera accessories in place without re-creating them.",
+          "type": "boolean",
+          "default": false
+        },
+        "showCameraDeterSwitches": {
+          "title": "Show camera Smart Deter switches",
+          "description": "Adds a 'Deter Mode' switch to cameras that support Vivint Smart Deter (requires authMethod 'oauth' and an admin Vivint account). Updates existing camera accessories in place without re-creating them.",
+          "type": "boolean",
+          "default": false
+        },
+        "showCameraChimeExtenderSwitches": {
+          "title": "Show camera doorbell chime extender switches",
+          "description": "Adds a 'Chime Extender' switch to cameras that support acting as a doorbell chime extender (requires authMethod 'oauth'). Updates existing camera accessories in place without re-creating them.",
+          "type": "boolean",
+          "default": false
+        },
+        "showCameraRebootSwitches": {
+          "title": "Show camera reboot switches",
+          "description": "Adds a momentary 'Reboot' switch to cameras that support remote reboot (requires authMethod 'oauth'; resets off after 1 second). Updates existing camera accessories in place without re-creating them.",
+          "type": "boolean",
+          "default": false
         },
         "doorbellCameraIds": {
           "title": "Doorbell cameras",

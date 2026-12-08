@@ -7,8 +7,10 @@ const {
   VivintGrpcError,
   loadGarageProto,
   loadSecurityProto,
+  loadBeamProto,
   callGarageService,
   callSecurityService,
+  callBeamService,
 } = require('../lib/vivint_grpc.js')
 
 describe('vivint_grpc (garageprotobuf.v1.Garage)', function () {
@@ -285,6 +287,124 @@ describe('vivint_grpc (securityprotobuf.v1.Security)', function () {
         assert.ok(err instanceof VivintGrpcError)
         assert.strictEqual(err.grpcCode, GRPC_STATUS.FAILED_PRECONDITION)
         assert.ok(!describeError(err).includes('TOP_SECRET_ACCESS_TOKEN'))
+        return true
+      }
+    )
+  })
+})
+
+describe('vivint_grpc (beam.Beam)', function () {
+  let server
+  let endpoint
+  let received = []
+  let handlers = {}
+
+  before(async function () {
+    const { Beam } = loadBeamProto()
+    server = new grpc.Server()
+    server.addService(Beam.service, {
+      SetCameraPrivacyMode(call, callback) {
+        received.push({ method: 'SetCameraPrivacyMode', request: call.request, metadata: call.metadata.getMap() })
+        if (handlers.SetCameraPrivacyMode) return handlers.SetCameraPrivacyMode(call, callback)
+        callback(null, { response: { timestamp: { seconds: '1700000000', nanos: 0 } } })
+      },
+      SetUseAsDoorbellChimeExtender(call, callback) {
+        received.push({ method: 'SetUseAsDoorbellChimeExtender', request: call.request, metadata: call.metadata.getMap() })
+        if (handlers.SetUseAsDoorbellChimeExtender) return handlers.SetUseAsDoorbellChimeExtender(call, callback)
+        callback(null, { response: {} })
+      },
+      SetDeterOverride(call, callback) {
+        received.push({ method: 'SetDeterOverride', request: call.request, metadata: call.metadata.getMap() })
+        if (handlers.SetDeterOverride) return handlers.SetDeterOverride(call, callback)
+        callback(null, { response: {} })
+      },
+      RebootCamera(call, callback) {
+        received.push({ method: 'RebootCamera', request: call.request, metadata: call.metadata.getMap() })
+        if (handlers.RebootCamera) return handlers.RebootCamera(call, callback)
+        callback(null, { response: {} })
+      },
+    })
+
+    const port = await new Promise((resolve, reject) => {
+      server.bindAsync('127.0.0.1:0', grpc.ServerCredentials.createInsecure(), (err, boundPort) => {
+        if (err) reject(err)
+        else resolve(boundPort)
+      })
+    })
+    endpoint = `127.0.0.1:${port}`
+  })
+
+  beforeEach(() => {
+    received = []
+    handlers = {}
+  })
+
+  after(async function () {
+    if (server) {
+      await new Promise((resolve) => server.tryShutdown(() => resolve()))
+    }
+  })
+
+  it('sends Beam RPCs with `token` metadata (no Bearer prefix) and exact wire fields', async function () {
+    const panelId = '2702903985135123'
+    await callBeamService({
+      method: 'SetCameraPrivacyMode',
+      request: { panel_id: panelId, device_id: 50, privacy_mode: true },
+      accessToken: 'BEAM_TOKEN_1',
+      endpoint,
+      credentials: grpc.credentials.createInsecure(),
+    })
+    await callBeamService({
+      method: 'SetUseAsDoorbellChimeExtender',
+      request: { panel_id: panelId, device_id: 50, use_as_doorbell_chime_extender: true },
+      accessToken: 'BEAM_TOKEN_1',
+      endpoint,
+      credentials: grpc.credentials.createInsecure(),
+    })
+    await callBeamService({
+      method: 'SetDeterOverride',
+      request: { panel_id: panelId, device_id: 271, enabled: true },
+      accessToken: 'BEAM_TOKEN_1',
+      endpoint,
+      credentials: grpc.credentials.createInsecure(),
+    })
+    await callBeamService({
+      method: 'RebootCamera',
+      request: { panel_id: panelId, device_id: 50, device_type: 'camera_device' },
+      accessToken: 'BEAM_TOKEN_1',
+      endpoint,
+      credentials: grpc.credentials.createInsecure(),
+    })
+
+    assert.strictEqual(received.length, 4)
+    assert.strictEqual(received[0].metadata.token, 'BEAM_TOKEN_1')
+    assert.strictEqual(received[0].metadata.authorization, undefined)
+    assert.strictEqual(received[0].request.panel_id, panelId)
+    assert.strictEqual(received[0].request.device_id, 50)
+    assert.strictEqual(received[0].request.privacy_mode, true)
+
+    assert.strictEqual(received[1].request.use_as_doorbell_chime_extender, true)
+    assert.strictEqual(received[2].request.device_id, 271)
+    assert.strictEqual(received[2].request.enabled, true)
+    assert.strictEqual(received[3].request.device_type, 'camera_device')
+  })
+
+  it('wraps Beam gRPC errors in VivintGrpcError without leaking tokens', async function () {
+    handlers.RebootCamera = (call, cb) => {
+      cb({ code: GRPC_STATUS.UNAUTHENTICATED, details: 'expired beam token' })
+    }
+    await assert.rejects(
+      callBeamService({
+        method: 'RebootCamera',
+        request: { panel_id: '13', device_id: 50, device_type: 'camera_device' },
+        accessToken: 'SECRET_BEAM_TOKEN',
+        endpoint,
+        credentials: grpc.credentials.createInsecure(),
+      }),
+      (err) => {
+        assert.ok(err instanceof VivintGrpcError)
+        assert.strictEqual(err.grpcCode, GRPC_STATUS.UNAUTHENTICATED)
+        assert.ok(!describeError(err).includes('SECRET_BEAM_TOKEN'))
         return true
       }
     )

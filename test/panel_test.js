@@ -270,4 +270,72 @@ describe('Panel (gRPC security A3 & reboot switch F1)', function () {
       panel.destroy()
     })
   })
+
+  describe('momentary Trigger Alarm switch & Firmware Update switch (vivintpy parity)', function () {
+    it('omits Trigger Alarm and Firmware Update switches by default and removes stale cached ones in place', function () {
+      const staleAlarm = new Service.Switch('Panel Trigger Alarm', 'trigger-alarm')
+      const staleUpdate = new Service.Switch('Panel Firmware Update', 'firmware-update')
+      const { panel, accessory } = makePanel({ config: {}, services: [staleAlarm, staleUpdate] })
+      assert.strictEqual(panel.triggerAlarmService, null)
+      assert.strictEqual(panel.updateService, null)
+      assert.strictEqual(accessory.getServiceById(Service.Switch, 'trigger-alarm'), undefined)
+      assert.strictEqual(accessory.getServiceById(Service.Switch, 'firmware-update'), undefined)
+    })
+
+    it('triggers triggerAlarm() when showPanelTriggerAlarmSwitch is enabled and resets off', async function () {
+      let triggered = 0
+      const { panel, accessory } = makePanel({
+        config: { showPanelTriggerAlarmSwitch: true },
+        vivintApi: { triggerAlarm: async () => { triggered += 1 } },
+      })
+      panel.rebootResetMs = 30
+      assert.strictEqual(accessory.getServiceById(Service.Switch, 'trigger-alarm'), panel.triggerAlarmService)
+      const onChar = panel.triggerAlarmService.getCharacteristic(Characteristic.On)
+      assert.strictEqual(await onChar.triggerGet(), false)
+
+      await onChar.triggerSet(true)
+      assert.strictEqual(triggered, 1)
+      assert.strictEqual(await onChar.triggerGet(), true)
+
+      await new Promise((r) => setTimeout(r, 60))
+      assert.strictEqual(await onChar.triggerGet(), false)
+      panel.destroy()
+    })
+
+    it('checks getSystemUpdate() and only installs when Available is true, reflecting SoftwareUpdateState', async function () {
+      let updateCalls = 0
+      let available = false
+      const { panel } = makePanel({
+        config: { showPanelUpdateSwitch: true },
+        data: { Id: 1, Type: 'primary_touch_link_device', Status: 0, SoftwareUpdateState: 'Idle', CurrentSoftwareVersion: '3.25.0' },
+        vivintApi: {
+          getSystemUpdate: async () => ({ Available: available, AvailableSoftwareVersion: '3.26.0', CurrentSoftwareVersion: '3.25.0' }),
+          updatePanelSoftware: async () => { updateCalls += 1 },
+        },
+      })
+      panel.rebootResetMs = 30
+      const onChar = panel.updateService.getCharacteristic(Characteristic.On)
+      assert.strictEqual(await onChar.triggerGet(), false)
+
+      // When up to date, does not call updatePanelSoftware
+      await onChar.triggerSet(true)
+      assert.strictEqual(updateCalls, 0)
+      await new Promise((r) => setTimeout(r, 60))
+      assert.strictEqual(await onChar.triggerGet(), false)
+
+      // When update is available, starts installation
+      available = true
+      await onChar.triggerSet(true)
+      assert.strictEqual(updateCalls, 1)
+      await new Promise((r) => setTimeout(r, 60))
+
+      // Reflects SoftwareUpdateState from panel patches
+      panel.handlePatch({ Id: 1, SoftwareUpdateState: 'Downloading' })
+      assert.strictEqual(await onChar.triggerGet(), true)
+      assert.strictEqual(onChar.value, true)
+      panel.handlePatch({ Id: 1, SoftwareUpdateState: 'Reboot Pending' })
+      assert.strictEqual(await onChar.triggerGet(), false)
+      panel.destroy()
+    })
+  })
 })

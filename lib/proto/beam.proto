@@ -1,0 +1,60 @@
+// Subset of Vivint's Beam gRPC service used for camera controls (privacy mode, chime extender,
+// Smart Deter override, and camera reboot).
+// Ported from natekspencer/vivintpy (MIT, proto/vivintpy/proto/beam.proto).
+syntax = "proto3";
+
+package beam;
+
+import "google/protobuf/timestamp.proto";
+
+service Beam {
+  rpc SetCameraPrivacyMode(SetCameraPrivacyModeRequest) returns (SetCameraPrivacyModeResponse);
+  rpc SetUseAsDoorbellChimeExtender(SetUseAsDoorbellChimeExtenderRequest) returns (SetUseAsDoorbellChimeExtenderResponse);
+  rpc SetDeterOverride(SetDeterOverrideRequest) returns (SetDeterOverrideResponse);
+  rpc RebootCamera(RebootCameraRequest) returns (RebootCameraResponse);
+}
+
+message Response {
+  google.protobuf.Timestamp timestamp = 1;
+}
+
+message SetCameraPrivacyModeRequest {
+  int64 panel_id = 1;
+  uint32 device_id = 2;
+  bool privacy_mode = 3;
+}
+
+message SetCameraPrivacyModeResponse {
+  Response response = 1;
+}
+
+message SetUseAsDoorbellChimeExtenderRequest {
+  int64 panel_id = 1;
+  uint32 device_id = 2;
+  bool use_as_doorbell_chime_extender = 3;
+}
+
+message SetUseAsDoorbellChimeExtenderResponse {
+  Response response = 1;
+}
+
+message SetDeterOverrideRequest {
+  int64 panel_id = 1;
+  uint32 device_id = 2;
+  bool enabled = 3;
+  int64 end_timestamp = 4;
+}
+
+message SetDeterOverrideResponse {
+  Response response = 1;
+}
+
+message RebootCameraRequest {
+  int64 panel_id = 1;
+  uint32 device_id = 2;
+  string device_type = 3;
+}
+
+message RebootCameraResponse {
+  Response response = 1;
+}

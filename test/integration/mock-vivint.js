@@ -8,7 +8,7 @@ const https = require('https')
 const net = require('net')
 const { URL } = require('url')
 const grpc = require('@grpc/grpc-js')
-const { loadGarageProto, loadSecurityProto } = require('../../lib/vivint_grpc.js')
+const { loadGarageProto, loadSecurityProto, loadBeamProto } = require('../../lib/vivint_grpc.js')
 
 const SENTINELS = {
   refreshToken: 's=SENTINEL_REFRESH_TOKEN_9f3a',
@@ -92,6 +92,8 @@ class MockVivint {
     // Real PubNub timetokens are 10^-7 s since the epoch; pubnub >= 9 drops messages older than its subscription start
     this.timetoken = BigInt(Date.now()) * 10000n
     this.securityStatus = 0
+    this.updateAvailable = true
+    this.historyEvents = []
     this.reverseSystemOrder = false // simulates Vivint returning u.system in a different order across logins
     this.deviceOverrides = {} // { [deviceId]: partial raw device fields merged into the snapshot }
     this.extraDevices = [] // additional raw devices appended to systemInfo snapshots for targeted tests
@@ -289,6 +291,15 @@ class MockVivint {
     if (req.headers.authorization && !hasValidBearer()) return json(401, { msg: 'invalid bearer token' })
     if (req.method === 'GET' && p === `/api/systems/${PANEL_ID}`) return json(200, systemInfo(this.securityStatus, this.deviceOverrides, this.extraDevices))
     if (req.method === 'POST' && p === `/api/systems/${PANEL_ID}/reboot-panel`) return json(200, {})
+    if (req.method === 'GET' && p === `/api/systems/${PANEL_ID}/system-update`) {
+      return json(200, { av: this.updateAvailable, asv: '3.26.0', csv: '3.25.0', rsn: 'Security' })
+    }
+    if (req.method === 'POST' && p === `/api/systems/${PANEL_ID}/system-update`) return json(200, {})
+    if (req.method === 'POST' && p === `/api/${PANEL_ID}/${PARTITION_ID}/alarm`) return json(200, {})
+    if (req.method === 'GET' && p === `/api/${PANEL_ID}/${PARTITION_ID}/history`) {
+      return json(200, { his: this.historyEvents })
+    }
+    if (req.method === 'PUT' && p.startsWith(`/sensor-api/v2/system/${PANEL_ID}/sensors/`)) return json(200, {})
     if (req.method === 'GET' && p === `/api/systems/${SECOND_PANEL_ID}`) {
       return json(200, { system: { panid: SECOND_PANEL_ID, pnlctx: { ts: SNAPSHOT_TS }, par: [{ parid: SECOND_PARTITION_ID, s: 0, d: secondSystemDevices() }] } })
     }
@@ -452,6 +463,7 @@ class MockVivintGrpc {
     this.securityState = 'SECURITY_STATE_DISARMED'
     const { Garage } = loadGarageProto()
     const { Security } = loadSecurityProto()
+    const { Beam } = loadBeamProto()
     this.server = new grpc.Server()
     this.server.addService(Garage.service, {
       GetAllGarageDoors: (call, cb) => this._dispatch('GetAllGarageDoors', call, cb, () => ({ garage_doors: this.doors })),
@@ -477,6 +489,12 @@ class MockVivintGrpc {
       }),
       TriggerAlarm: (call, cb) => this._dispatch('TriggerAlarm', call, cb, () => ({})),
     })
+    this.server.addService(Beam.service, {
+      SetCameraPrivacyMode: (call, cb) => this._dispatchBeam('SetCameraPrivacyMode', call, cb, () => ({ response: {} })),
+      SetUseAsDoorbellChimeExtender: (call, cb) => this._dispatchBeam('SetUseAsDoorbellChimeExtender', call, cb, () => ({ response: {} })),
+      SetDeterOverride: (call, cb) => this._dispatchBeam('SetDeterOverride', call, cb, () => ({ response: {} })),
+      RebootCamera: (call, cb) => this._dispatchBeam('RebootCamera', call, cb, () => ({ response: {} })),
+    })
   }
 
   override(method, { code, details = 'mock grpc error', times = 1 }) {
@@ -498,6 +516,24 @@ class MockVivintGrpc {
     }
     if (!metadata['x-viv-system-id']) {
       return cb({ code: grpc.status.INVALID_ARGUMENT, details: 'missing x-viv-system-id' })
+    }
+
+    const ov = this.overrides.find((o) => o.times > 0 && o.method === method)
+    if (ov) {
+      ov.times -= 1
+      return cb({ code: ov.code, details: ov.details })
+    }
+
+    cb(null, handler())
+  }
+
+  _dispatchBeam(method, call, cb, handler) {
+    const metadata = call.metadata.getMap()
+    this.calls.push({ method, request: call.request, metadata, at: Date.now() })
+
+    const token = metadata.token || ''
+    if (!token || !this.mockVivint.oauthValidAccessTokens.has(token)) {
+      return cb({ code: grpc.status.UNAUTHENTICATED, details: 'invalid or expired beam token' })
     }
 
     const ov = this.overrides.find((o) => o.times > 0 && o.method === method)

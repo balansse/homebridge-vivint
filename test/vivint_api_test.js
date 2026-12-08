@@ -462,5 +462,139 @@ describe('VivintApi', function () {
       await api.setSensorBypass(42, false)
       assert.deepStrictEqual(JSON.parse(calls[calls.length - 1].body), { _id: 42, b: 0 })
     })
+
+    it('sends sensor chime PUT to sensor-api/v2 and validates sound / status (vivintpy PR #436)', async function () {
+      VivintApi = VivintApiModule({ authMethod: 'oauth' }, log, { storagePath: tmp })
+      script = [tokenOk('AT_1', 'RT_2'), authOk(), systemInfo, panelLogin]
+      const api = await VivintApi.login({ refreshToken: 'RT_1' })
+
+      script = [{ status: 200, body: {} }, { status: 200, body: {} }, { status: 204, body: '' }]
+      await api.setSensorChime(42, 5)
+      let req = calls[calls.length - 1]
+      assert.strictEqual(req.method, 'PUT')
+      assert.strictEqual(req.url, 'https://www.vivintsky.com/sensor-api/v2/system/13/sensors/42')
+      assert.strictEqual(req.headers.Authorization, 'Bearer AT_1')
+      assert.strictEqual(req.headers['Content-Type'], 'application/json;charset=utf-8')
+      assert.deepStrictEqual(JSON.parse(req.body), { chime: 5 })
+
+      await api.setSensorChime(42, null)
+      req = calls[calls.length - 1]
+      assert.deepStrictEqual(JSON.parse(req.body), { chime_enabled: false })
+
+      await assert.rejects(api.setSensorChime(42, 0), RangeError)
+      await assert.rejects(api.setSensorChime(42, -1), RangeError)
+      await assert.rejects(api.setSensorChime(42, 3), /Failed to set sensor chime/)
+    })
+
+    it('calls Beam gRPC camera RPCs with OAuth retry on UNAUTHENTICATED and admin checks', async function () {
+      const beamCalls = []
+      let failOnce = true
+      const beamGrpcCall = async (opts) => {
+        beamCalls.push(opts)
+        if (opts.method === 'SetCameraPrivacyMode' && failOnce) {
+          failOnce = false
+          throw new VivintGrpcError('SetCameraPrivacyMode', GRPC_STATUS.UNAUTHENTICATED, 'expired')
+        }
+        return { response: {} }
+      }
+
+      VivintApi = VivintApiModule({ authMethod: 'oauth' }, log, { storagePath: tmp, beamGrpcCall })
+      script = [
+        tokenOk('AT_1', 'RT_2'),
+        { status: 200, body: { u: { mbc: 'ch', system: [{ panid: 13, sn: 'Home', ad: true }] } } },
+        systemInfo,
+        panelLogin,
+      ]
+      const adminApi = await VivintApi.login({ refreshToken: 'RT_1' })
+
+      script = [tokenOk('AT_2', 'RT_3'), authOk()]
+      await adminApi.setCameraPrivacyMode(50, true)
+      assert.strictEqual(beamCalls.length, 2)
+      assert.strictEqual(beamCalls[0].accessToken, 'AT_1')
+      assert.strictEqual(beamCalls[1].accessToken, 'AT_2')
+      assert.deepStrictEqual(beamCalls[1].request, { panel_id: '13', device_id: 50, privacy_mode: true })
+
+      await adminApi.setCameraDeterMode(50, true)
+      assert.deepStrictEqual(beamCalls[2].request, { panel_id: '13', device_id: 50, enabled: true })
+
+      await adminApi.setCameraChimeExtender(50, false)
+      assert.deepStrictEqual(beamCalls[3].request, { panel_id: '13', device_id: 50, use_as_doorbell_chime_extender: false })
+
+      await adminApi.rebootCamera(50, 'camera_device')
+      assert.deepStrictEqual(beamCalls[4].request, { panel_id: '13', device_id: 50, device_type: 'camera_device' })
+
+      // Non-admin cannot set privacy mode or deter mode, but can still toggle chime extender / reboot
+      script = [
+        tokenOk('AT_3', 'RT_4'),
+        { status: 200, body: { u: { mbc: 'ch', system: [{ panid: 13, sn: 'Home', ad: false }] } } },
+        systemInfo,
+        panelLogin,
+      ]
+      const nonAdminApi = await VivintApi.login({ refreshToken: 'RT_3' })
+      await assert.rejects(nonAdminApi.setCameraPrivacyMode(50, true), /admin permission/)
+      await assert.rejects(nonAdminApi.setCameraDeterMode(50, true), /admin permission/)
+      await nonAdminApi.setCameraChimeExtender(50, true)
+      assert.strictEqual(beamCalls.length, 6)
+    })
+
+    it('supports triggerAlarm, system-update check/install, getHistory, and camera thumbnail APIs', async function () {
+      VivintApi = VivintApiModule({ authMethod: 'oauth' }, log, { storagePath: tmp })
+      script = [
+        tokenOk('AT_1', 'RT_2'),
+        { status: 200, body: { u: { mbc: 'ch', system: [{ panid: 13, sn: 'Home', ad: true }] } } },
+        systemInfo,
+        panelLogin,
+      ]
+      const api = await VivintApi.login({ refreshToken: 'RT_1' })
+
+      // Trigger alarm
+      script = [{ status: 200, body: {} }]
+      await api.triggerAlarm()
+      assert.strictEqual(calls[calls.length - 1].method, 'POST')
+      assert.strictEqual(calls[calls.length - 1].url, 'https://www.vivintsky.com/api/13/1/alarm')
+
+      // System update check + start
+      script = [
+        { status: 200, body: { av: true, asv: '3.26.0', csv: '3.25.0', rsn: 'Security' } },
+        { status: 200, body: {} },
+      ]
+      const upd = await api.getSystemUpdate()
+      assert.strictEqual(upd.Available, true)
+      assert.strictEqual(upd.AvailableSoftwareVersion, '3.26.0')
+      assert.strictEqual(upd.CurrentSoftwareVersion, '3.25.0')
+      await api.updatePanelSoftware()
+      assert.strictEqual(calls[calls.length - 1].method, 'POST')
+      assert.strictEqual(calls[calls.length - 1].url, 'https://www.vivintsky.com/api/systems/13/system-update')
+
+      // History
+      script = [
+        { status: 200, body: { his: [{ icon: 'armed_away', me: 'Armed from Keyfob', ts: '2026-12-08T10:00:00', pnlctx: { dn: 'Front Keyfob' } }] } },
+        { status: 200, body: { his: null } },
+      ]
+      const hist = await api.getHistory(5)
+      assert.strictEqual(calls[calls.length - 1].url, 'https://www.vivintsky.com/api/13/1/history?lim=5')
+      assert.strictEqual(hist.length, 1)
+      assert.strictEqual(hist[0].Icon, 'armed_away')
+      assert.strictEqual(hist[0].PanelContext.DeviceName, 'Front Keyfob')
+      assert.deepStrictEqual(await api.getHistory(), [])
+
+      // Camera thumbnail request + redirect location
+      script = [
+        { status: 200, body: {} },
+        { status: 302, headers: { location: 'https://thumbs.vivintsky.com/img.jpg' }, body: '' },
+        { status: 404, headers: {}, body: '' },
+      ]
+      await api.requestCameraThumbnail(50)
+      assert.strictEqual(calls[calls.length - 1].url, 'https://www.vivintsky.com/api/13/1/50/request-camera-thumbnail')
+      const thumbUrl = await api.getCameraThumbnailUrl(50, 1767323045000)
+      assert.strictEqual(thumbUrl, 'https://thumbs.vivintsky.com/img.jpg')
+      assert.strictEqual(calls[calls.length - 1].url, 'https://www.vivintsky.com/api/13/1/50/camera-thumbnail?time=1767323045000')
+      assert.strictEqual(await api.getCameraThumbnailUrl(50, 1767323045000), null)
+
+      // Non-admin blocked from system-update calls
+      api.isAdmin = false
+      await assert.rejects(api.getSystemUpdate(), /admin permission/)
+      await assert.rejects(api.updatePanelSoftware(), /admin permission/)
+    })
   })
 })

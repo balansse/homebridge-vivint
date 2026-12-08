@@ -628,4 +628,233 @@ describe('Camera', function () {
       })
     })
   })
+
+  describe('stream sources & thumbnails (vivintpy PR #440)', function () {
+    const richCameraData = () => ({
+      Id: 50,
+      Name: 'Driveway',
+      ActualType: 'vivint_odc400_camera_device',
+      CameraInternalURL: ['rtsp://10.0.0.5:8554/Video-50'],
+      CameraInternalURLStandard: ['rtsp://10.0.0.5:8554/Video-50_SD'],
+      CameraExternalURL: ['rtsp://livevid.vivint.com:443/x/Video-50'],
+      CameraExternalURLStandard: ['rtsp://livevid.vivint.com:443/x/Video-50_SD'],
+      CameraExternalTLSURL: ['rtsp://v.vivintsky.com:443/x/Video-50'],
+      CameraExternalTLSURLStandard: ['rtsp://v.vivintsky.com:443/x/Video-50_SD'],
+      CameraDirectAvailable: true,
+      CameraIPAddress: '192.168.4.89',
+      CameraIPPort: '554',
+      CameraDirectStreamPath: 'stream1,audio=opus',
+      CameraDirectStreamPathStandard: 'stream2,audio=opus',
+      Username: 'cam',
+      Password: 'c@m:pw/1',
+      CameraThumbnailDate: '2026-01-02T03:04:05',
+    })
+
+    it('prefers external TLS URLs rewritten to rtsps:// and falls back to plain external URLs', function () {
+      const cam = camera({ data: richCameraData() })
+      cam.config.useExternalVideoStreams = true
+      assert.strictEqual(cam.rtspUrl, 'rtsps://panel:p%40ss%3Aw%2Frd@v.vivintsky.com:443/x/Video-50')
+      assert.strictEqual(cam.rtspUrl_SD, 'rtsps://panel:p%40ss%3Aw%2Frd@v.vivintsky.com:443/x/Video-50_SD')
+
+      // Explicit cameraStreamSource overrides legacy useExternalVideoStreams
+      cam.config.cameraStreamSource = 'panel'
+      assert.strictEqual(cam.rtspUrl, 'rtsp://panel:p%40ss%3Aw%2Frd@10.0.0.5:8554/Video-50')
+
+      // Falls back to plain external URL when CameraExternalTLSURL is absent
+      delete cam.data.CameraExternalTLSURL
+      delete cam.data.CameraExternalTLSURLStandard
+      cam.config.cameraStreamSource = 'external'
+      assert.strictEqual(cam.rtspUrl, 'rtsp://panel:p%40ss%3Aw%2Frd@livevid.vivint.com:443/x/Video-50')
+      assert.strictEqual(cam.rtspUrl_SD, 'rtsp://panel:p%40ss%3Aw%2Frd@livevid.vivint.com:443/x/Video-50_SD')
+    })
+
+    it('uses direct LAN camera RTSP when cameraStreamSource is direct, skipping Ping CS6022 and falling back to panel', function () {
+      const cam = camera({ data: richCameraData() })
+      cam.config.cameraStreamSource = 'direct'
+      assert.strictEqual(cam.rtspUrl, 'rtsp://cam:c%40m%3Apw%2F1@192.168.4.89:554/stream1,audio=opus')
+      assert.strictEqual(cam.rtspUrl_SD, 'rtsp://cam:c%40m%3Apw%2F1@192.168.4.89:554/stream2,audio=opus')
+
+      // Ping CS6022 skipped -> falls back to panel URL
+      cam.data.ActualType = 'alpha_cs6022_camera_device'
+      assert.strictEqual(cam.rtspUrl, 'rtsp://panel:p%40ss%3Aw%2Frd@10.0.0.5:8554/Video-50')
+
+      // CameraDirectAvailable=false -> falls back to panel URL
+      cam.data.ActualType = 'vivint_odc400_camera_device'
+      cam.data.CameraDirectAvailable = false
+      assert.strictEqual(cam.rtspUrl, 'rtsp://panel:p%40ss%3Aw%2Frd@10.0.0.5:8554/Video-50')
+    })
+
+    it('parses CameraThumbnailDate in UTC across all vivintpy formats and calls thumbnail API', async function () {
+      assert.strictEqual(Camera.parseThumbnailDate('2026-01-02T03:04:05.678000').toISOString(), '2026-01-02T03:04:05.678Z')
+      assert.strictEqual(Camera.parseThumbnailDate('2026-01-02T03:04:05.678Z').toISOString(), '2026-01-02T03:04:05.678Z')
+      assert.strictEqual(Camera.parseThumbnailDate('2026-01-02T03:04:05').toISOString(), '2026-01-02T03:04:05.000Z')
+      assert.strictEqual(Camera.parseThumbnailDate('2026-01-02T03:04:05Z').toISOString(), '2026-01-02T03:04:05.000Z')
+      assert.strictEqual(Camera.parseThumbnailDate('not-a-date'), null)
+      assert.strictEqual(Camera.parseThumbnailDate(null), null)
+
+      const thumbCalls = []
+      const cam = camera({ data: richCameraData() })
+      cam.id = 50
+      cam.vivintApi = {
+        requestCameraThumbnail: async (id) => { thumbCalls.push(['req', id]) },
+        getCameraThumbnailUrl: async (id, ts) => { thumbCalls.push(['url', id, ts]); return 'https://thumb/50.jpg' },
+      }
+      await cam.requestThumbnail()
+      const url = await cam.getThumbnailUrl()
+      assert.strictEqual(url, 'https://thumb/50.jpg')
+      assert.deepStrictEqual(thumbCalls, [['req', 50], ['url', 50, Date.parse('2026-01-02T03:04:05Z')]])
+
+      delete cam.data.CameraThumbnailDate
+      assert.strictEqual(await cam.getThumbnailUrl(), null)
+    })
+  })
+
+  describe('Beam gRPC camera control switches (vivintpy / hacs-vivint)', function () {
+    function makeChar() {
+      const listeners = {}
+      const ch = {
+        value: false,
+        on(ev, fn) { listeners[ev] = fn; return ch },
+        updateValue(v) { ch.value = v; return ch },
+        triggerGet: () => new Promise((res, rej) => listeners.get((e, v) => e ? rej(e) : res(v))),
+        triggerSet: (v) => new Promise((res, rej) => listeners.set(v, (e) => e ? rej(e) : res())),
+      }
+      return ch
+    }
+    class MockSwitch {
+      constructor(name, subtype) {
+        this.displayName = name
+        this.subtype = subtype
+        this.chars = new Map()
+      }
+      getCharacteristic(k) {
+        if (!this.chars.has(k)) this.chars.set(k, makeChar())
+        return this.chars.get(k)
+      }
+      updateCharacteristic(k, v) { this.getCharacteristic(k).updateValue(v); return this }
+    }
+    function makeSwitchHarness(config, dataOverrides = {}, apiOverrides = {}, existingServices = []) {
+      const services = [...existingServices]
+      const accessory = {
+        context: { id: 50, name: 'Porch Cam' },
+        getService: () => null,
+        getServiceById: (ctor, sub) => services.find((s) => s instanceof ctor && s.subtype === sub),
+        addService: (s) => { services.push(s); return s },
+        removeService: (s) => { const i = services.indexOf(s); if (i >= 0) services.splice(i, 1) },
+      }
+      const homebridge = {
+        hap: {
+          uuid: { generate: (s) => s },
+          Service: { Battery: class {}, MotionSensor: class {}, ContactSensor: class {}, Switch: MockSwitch, AccessoryInformation: class {} },
+          Characteristic: { On: 'On', MotionDetected: 'MotionDetected', ContactSensorState: 'ContactSensorState' },
+          SRTPCryptoSuites: { AES_CM_128_HMAC_SHA1_80: 0 },
+          H264Profile: { BASELINE: 0, MAIN: 1, HIGH: 2 },
+          H264Level: { LEVEL3_1: 0, LEVEL3_2: 1, LEVEL4_0: 2 },
+          AudioStreamingCodecType: { AAC_ELD: 0 },
+          AudioStreamingSamplerate: { KHZ_16: 0 },
+        },
+      }
+      const data = {
+        Id: 50,
+        Name: 'Porch Cam',
+        Type: 'camera_device',
+        ActualType: 'vivint_odc400_camera_device',
+        CameraInternalURL: ['rtsp://10.0.0.5:8554/Video-50'],
+        CameraPrivacy: false,
+        DeterOnDuty: false,
+        CameraExtendChimeEnabled: false,
+        Features: { Features_DETER: true },
+        CapabilityCategory: [{ Type: 1, Capability: [15, 36, 45, 62] }],
+        ...dataOverrides,
+      }
+      const apiCalls = []
+      const vivintApi = {
+        isOAuth: true,
+        panelLogin: { Name: 'panel', Password: 'pw' },
+        setCameraPrivacyMode: async (id, v) => { apiCalls.push(['privacy', id, v]) },
+        setCameraDeterMode: async (id, v) => { apiCalls.push(['deter', id, v]) },
+        setCameraChimeExtender: async (id, v) => { apiCalls.push(['chimeExt', id, v]) },
+        rebootCamera: async (id, t) => { apiCalls.push(['reboot', id, t]) },
+        ...apiOverrides,
+      }
+      const cam = new Camera(accessory, data, { disableCameras: true, ...config }, log, homebridge, vivintApi)
+      cam.rebootResetMs = 25
+      return { cam, accessory, services, apiCalls }
+    }
+
+    it('omits all Beam switches by default and removes stale cached switches in place', function () {
+      const stale = [
+        new MockSwitch('Porch Cam Privacy Mode', 'privacy-mode'),
+        new MockSwitch('Porch Cam Deter Mode', 'deter-mode'),
+        new MockSwitch('Porch Cam Chime Extender', 'chime-extender'),
+        new MockSwitch('Porch Cam Reboot', 'camera-reboot'),
+      ]
+      const { cam, services } = makeSwitchHarness({}, {}, {}, stale)
+      assert.strictEqual(cam.privacyService, null)
+      assert.strictEqual(cam.deterService, null)
+      assert.strictEqual(cam.chimeExtenderService, null)
+      assert.strictEqual(cam.rebootService, null)
+      assert.strictEqual(services.length, 0)
+    })
+
+    it('adds capability-gated Privacy, Deter, Chime Extender, and momentary Reboot switches and updates on patches', async function () {
+      const { cam, apiCalls } = makeSwitchHarness({
+        showCameraPrivacySwitches: true,
+        showCameraDeterSwitches: true,
+        showCameraChimeExtenderSwitches: true,
+        showCameraRebootSwitches: true,
+      })
+      assert.ok(cam.privacyService)
+      assert.ok(cam.deterService)
+      assert.ok(cam.chimeExtenderService)
+      assert.ok(cam.rebootService)
+
+      await cam.privacyService.getCharacteristic('On').triggerSet(true)
+      assert.strictEqual(await cam.privacyService.getCharacteristic('On').triggerGet(), true)
+
+      await cam.deterService.getCharacteristic('On').triggerSet(true)
+      assert.strictEqual(await cam.deterService.getCharacteristic('On').triggerGet(), true)
+
+      await cam.chimeExtenderService.getCharacteristic('On').triggerSet(true)
+      assert.strictEqual(await cam.chimeExtenderService.getCharacteristic('On').triggerGet(), true)
+
+      await cam.rebootService.getCharacteristic('On').triggerSet(true)
+      assert.strictEqual(await cam.rebootService.getCharacteristic('On').triggerGet(), true)
+      await new Promise((r) => setTimeout(r, 50))
+      assert.strictEqual(await cam.rebootService.getCharacteristic('On').triggerGet(), false)
+
+      assert.deepStrictEqual(apiCalls, [
+        ['privacy', 50, true],
+        ['deter', 50, true],
+        ['chimeExt', 50, true],
+        ['reboot', 50, 'camera_device'],
+      ])
+
+      // PubNub patch reflects state updates
+      cam.handlePatch({ Id: 50, CameraPrivacy: false, DeterOnDuty: false, CameraExtendChimeEnabled: false })
+      assert.strictEqual(cam.privacyService.getCharacteristic('On').value, false)
+      assert.strictEqual(cam.deterService.getCharacteristic('On').value, false)
+      assert.strictEqual(cam.chimeExtenderService.getCharacteristic('On').value, false)
+      cam.destroy()
+    })
+
+    it('skips switches when the camera lacks the capability/feature and warns when authMethod is not oauth', function () {
+      const { cam } = makeSwitchHarness(
+        {
+          showCameraPrivacySwitches: true,
+          showCameraDeterSwitches: true,
+          showCameraChimeExtenderSwitches: true,
+          showCameraRebootSwitches: true,
+        },
+        { Features: {}, CapabilityCategory: [{ Type: 1, Capability: [15] }] },
+        { isOAuth: false }
+      )
+      assert.ok(cam.privacyService)
+      assert.strictEqual(cam.deterService, null)
+      assert.strictEqual(cam.chimeExtenderService, null)
+      assert.strictEqual(cam.rebootService, null)
+      assert.ok(logLines.some((l) => l.includes('authMethod') && l.includes('oauth')))
+      cam.destroy()
+    })
+  })
 })
