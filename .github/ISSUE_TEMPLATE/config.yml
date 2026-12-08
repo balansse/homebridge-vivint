@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 💬 Questions & General Help (GitHub Discussions)
+    url: https://github.com/balansse/homebridge-vivint/discussions
+    about: Ask questions, share setup tips, or discuss ideas in GitHub Discussions.
+  - name: 🧪 2.0.0-beta Testing Thread
+    url: https://github.com/balansse/homebridge-vivint/discussions/194
+    about: Read release notes and join the ongoing 2.0.0-beta testing discussion.

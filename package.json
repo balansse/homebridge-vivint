@@ -2,7 +2,7 @@
   "name": "@balansse/homebridge-vivint",
   "version": "1.12.2",
   "description": "Control Vivint with HomeBridge",
-  "license": "ISC",
+  "license": "Apache-2.0",
   "author": "Alexandr Balan <balansse@gmail.com>",
   "contributors": [
     "Tim Harper <timcharper@gmail.com>",
@@ -14,7 +14,11 @@
     "meek2100"
   ],
   "keywords": [
-    "homebridge-plugin"
+    "homebridge-plugin",
+    "vivint",
+    "homekit",
+    "smart-home",
+    "security"
   ],
   "repository": {
     "type": "git",
@@ -44,6 +48,10 @@
   },
   "homepage": "https://github.com/balansse/homebridge-vivint#readme",
   "funding": [
+    {
+      "type": "github",
+      "url": "https://github.com/sponsors/balansse"
+    },
     {
       "type": "kofi",
       "url": "https://ko-fi.com/balansse"
