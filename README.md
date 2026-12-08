@@ -1,39 +1,54 @@
-<SPAN ALIGN="CENTER">
+<div align="center">
 
-[![homebridge-vivint: Native HomeKit support for Vivint](https://raw.githubusercontent.com/balansse/homebridge-vivint/master/homebridge-vivint.svg)](https://github.com/balansse/homebridge-vivint)
+<a href="https://github.com/balansse/homebridge-vivint">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/balansse/homebridge-vivint/master/homebridge-vivint-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/balansse/homebridge-vivint/master/homebridge-vivint.svg" />
+    <img alt="homebridge-vivint: Native HomeKit support for Vivint" src="https://raw.githubusercontent.com/balansse/homebridge-vivint/master/homebridge-vivint.svg" width="420" />
+  </picture>
+</a>
 
 # Homebridge Vivint
 
-[![verified-by-homebridge](https://badgen.net/badge/homebridge/verified/purple)](https://github.com/homebridge/homebridge/wiki/Verified-Plugins) [![npm](https://badgen.net/npm/v/@balansse/homebridge-vivint) ![npm](https://badgen.net/npm/dt/@balansse/homebridge-vivint)](https://www.npmjs.com/package/@balansse/homebridge-vivint) [![Donate](https://img.shields.io/badge/Donate-PayPal-blue.svg)](https://www.paypal.com/cgi-bin/webscr?cmd=_donations&business=6NDY338ETGK4Q&currency_code=USD&source=url)
+[![verified-by-homebridge](https://img.shields.io/badge/homebridge-verified-blueviolet?color=%23491F59&style=flat&logo=homebridge&logoColor=white)](https://github.com/homebridge/homebridge/wiki/Verified-Plugins)
+[![npm](https://img.shields.io/npm/v/@balansse/homebridge-vivint?label=npm&color=cb3837&logo=npm)](https://www.npmjs.com/package/@balansse/homebridge-vivint)
+[![npm beta](https://img.shields.io/npm/v/@balansse/homebridge-vivint/beta?label=beta&color=orange)](https://www.npmjs.com/package/@balansse/homebridge-vivint?activeTab=versions)
+[![downloads](https://img.shields.io/npm/d18m/@balansse/homebridge-vivint?label=downloads)](https://www.npmjs.com/package/@balansse/homebridge-vivint)
+<br />
+[![GitHub Sponsors](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/balansse)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-Support-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/balansse)
+[![PayPal](https://img.shields.io/badge/PayPal-Donate-00457C?logo=paypal&logoColor=white)](https://paypal.me/balansse)
 
-## HomeKit support for Vivint system using [Homebridge](https://homebridge.io).
-</SPAN>
+### HomeKit support for Vivint Smart Home systems using [Homebridge](https://homebridge.io)
+
+</div>
 
 ## Overview
 
-This is a fork of [homebridge-vivint](https://github.com/timcharper/homebridge-vivint) plugin for [homebridge](https://github.com/nfarina/homebridge).
-It allows to use your Vivint SmartHome products in Apple Homekit. The main changes in this fork include:
-  * Support to Multi Factor Authentication
-  * More devices are supported
-  * Increased stability of notifications
-  * Support for camera streaming
-  * Ignore list for specific device types (useful in case of external integrations like Nest or MyQ that may be managed directly by another plugin) 
-  * Dynamic accessory cache management - any accessories that are no longer managed by the plugin or are disconnected from Vivint system would be removed from the cache automatically
-  * Homebridge Config UI X Web UI settings support
+This is a fork of [homebridge-vivint](https://github.com/timcharper/homebridge-vivint) plugin for [Homebridge](https://github.com/homebridge/homebridge).
+It allows you to use your Vivint Smart Home products in Apple HomeKit. The main changes in this fork include:
 
-Homebridge-Vivint was initially written by a former Vivint employee, Tim Harper. This project is not officially endorsed, sponsored, or affiliated with Vivint SmartHome in any way.
+* Support for Multi-Factor Authentication
+* More devices are supported
+* Increased stability of notifications
+* Support for camera streaming
+* Ignore list for specific device types (useful in case of external integrations like Nest or MyQ that may be managed directly by another plugin)
+* Dynamic accessory cache management - any accessories that are no longer managed by the plugin or are disconnected from the Vivint system are removed from the cache automatically
+* Homebridge Config UI X Web UI settings support
+
+Homebridge-Vivint was initially written by a former Vivint employee, Tim Harper. This project is not officially endorsed, sponsored, or affiliated with Vivint Smart Home in any way.
 
 ## Usage
 
-This plugin supports installation and changing settings (for `config.js`) via the popular [Config UI X plugin](https://github.com/oznu/homebridge-config-ui-x) (recommended for easiest usage).
+This plugin supports installation and changing settings (for `config.json`) via the popular [Homebridge Config UI X](https://github.com/homebridge/homebridge-config-ui-x) plugin (recommended for easiest usage).
 
-After entering your name and password (and possibly a MFA code) in the Plugin Settings a Vivint Refresh Token will be automatically poplulated.  Depending on your Vivint user settings, your MFA code may come from your authenticator app or it will be sent to you via SMS or email.  When done, click Save then Restart Homebridge to connect.
+After entering your username and password (and possibly an MFA code) in the Plugin Settings, a Vivint Refresh Token will be automatically populated. Depending on your Vivint user settings, your MFA code may come from your authenticator app or it will be sent to you via SMS or email. When done, click **Save** then restart Homebridge to connect.
 
-Ensure you are running Node v10.17.0 or higher (this version is required by Homebridge v1.0.0). You can check by using `node -v`.
+Ensure you are running **Node.js v22 or higher** (and Homebridge `>=1.0.0` or `2.0.0-beta`). You can check by running `node -v`.
 
-Either install and configure using Config UI X or you can manually install the plugin by running:
+Either install and configure using Homebridge UI, or manually install the plugin by running:
 
-```
+```sh
 npm install -g @balansse/homebridge-vivint
 ```
 
@@ -41,32 +56,31 @@ Then, add the following configuration to the `platforms` array in your Homebridg
 
 If needed, you can manually generate a refresh token by running `npm run mfa` (or `npm run mfa -- --oauth` for OAuth) in the command line.
 
-```
+```json
 {
-    {
-      "platform": "Vivint",
-      "refreshToken": "your-vivint-refresh-token"
-    }
+  "platform": "Vivint",
+  "refreshToken": "your-vivint-refresh-token"
 }
 ```
 
 That's it! The plugin will automatically load all supported Vivint devices into Homebridge.
 
-### HOOBS Users:
+### HOOBS Users
 
 Unfortunately HOOBS doesn't support the Custom UI components created for Homebridge.
 
-As a workaround, you can open a terminal in HOOBS and run the following commands, where "vivintbridge" is the name of the bridge but all lowercase and with no spaces:
+As a workaround, you can open a terminal in HOOBS and run the following commands, where `vivintbridge` is the name of the bridge in lowercase with no spaces:
 
-```
+```sh
 cd /var/lib/hoobs/vivintbridge/node_modules/@balansse/homebridge-vivint
 npm run mfa
 ```
 
-### Trying beta versions
-New versions are sometimes released as betas first (e.g. `1.13.0-beta.0`). Betas are never installed automatically and Homebridge will not prompt you to update to them.
-To try one, open the plugin in the Homebridge UI, choose **Install Alternate Version** and pick the beta, or run `npm i @balansse/homebridge-vivint@beta`.
-To go back, install the latest regular version the same way. Please report problems in [Issues](https://github.com/balansse/homebridge-vivint/issues).
+### Trying Beta Versions
+
+New versions are sometimes released as betas first (for example `2.0.0-beta.3`). Betas are never installed automatically and Homebridge will not prompt you to update to them.
+To try one, open the plugin in the Homebridge UI, choose **Install Alternate Version** and pick the beta, or run `npm install -g @balansse/homebridge-vivint@beta`.
+To go back, install the latest regular version the same way. Follow beta updates in [Discussion #194](https://github.com/balansse/homebridge-vivint/discussions/194) and report problems using the [Beta Feedback issue form](https://github.com/balansse/homebridge-vivint/issues/new/choose).
 
 ## Supported Items
 
@@ -97,21 +111,23 @@ Configuration of the plugin is simple. The Vivint plugin is a dynamic platform w
 
 Configuration sample:
 
-    {
-      "platform": "Vivint",
-      "refreshToken": "your-vivint-refresh-token",
-      "ignoreDeviceTypes": ["thermostat_device", "garage_door_device"]
-    }
+```json
+{
+  "platform": "Vivint",
+  "refreshToken": "your-vivint-refresh-token",
+  "ignoreDeviceTypes": ["thermostat_device", "garage_door_device"]
+}
+```
 
 A general recommendation: consider creating and using a new Vivint account named "Apple Home". This way, your Vivint logs will show "the front door was unlocked by Apple Home", etc.
 
 Configuration options overview:
 
 * **authMethod** - `legacy` (default) or `oauth`. Choose `oauth` to control garage doors (Vivint retired the legacy REST garage door endpoint in November 2026, returning HTTP 500; garage open/close now uses Vivint's gRPC garage service which requires an OAuth access token), to arm/disarm the primary security panel via Vivint's gRPC security service (`securityprotobuf.v1.Security`, with automatic fallback to REST on `UNIMPLEMENTED`), and to sign in with authenticator-app (TOTP) 2FA. When switching methods, click **Generate New Refresh Token** in the plugin settings (or run `npm run mfa -- --oauth`) so the stored token matches. Vivint OAuth refresh tokens are single-use and rotate on refresh; the plugin automatically persists the newest token in `vivint-oauth-token.json` inside Homebridge's storage directory (do not share one OAuth refresh token across multiple Homebridge instances).
-* **refreshToken** - Your Vivint refresh token.  This will be generated after entering your Vivint user name and password in the Config UI X plugin.
+* **refreshToken** - Your Vivint refresh token. This will be generated after entering your Vivint username and password in the Homebridge Config UI X plugin.
 * **panelId** - Only needed if your Vivint account has more than one system. On startup the log lists every system on the account (`Found Vivint system [PanelId]:... [Name]:...`). Set this to the PanelId of the system to use; if empty, the first system is used. Changing it removes the other system's accessories from HomeKit and adds the selected system's. One plugin instance controls one system.
-* **apiLoginRefreshSecs** - How often should Vivint Homebridge renew the session token? The token that Vivint provides when authenticating will expire. Also, when this renewal occurs, the plugin requests another snapshot. The event stream can sometimes fail to report device state appropriately and events can come out of order with the snapshot, or updates can be missed entirely. The occasional snapshot retrieval will auto-correct any such errors. Avoid setting this any more frequent that 10 minutes.
-* **motionDetectedOccupancySensorMins** - Homebridge-Vivint will create occupancy sensors for motion sensors that will stay active for X minutes after a motion event is detected. This value configures for how long that occupancy sensor will stay active if no further motion events are detected. Note: Vivint's reporting of motion events over the event stream can be a little inconsistent, at times. As a recommendation, don't plan on creating Homekit automations that respond to Vivint motion events.
+* **apiLoginRefreshSecs** - How often should Vivint Homebridge renew the session token? The token that Vivint provides when authenticating will expire. Also, when this renewal occurs, the plugin requests another snapshot. The event stream can sometimes fail to report device state appropriately and events can come out of order with the snapshot, or updates can be missed entirely. The occasional snapshot retrieval will auto-correct any such errors. Avoid setting this any more frequent than 10 minutes.
+* **motionDetectedOccupancySensorMins** - Homebridge-Vivint will create occupancy sensors for motion sensors that will stay active for X minutes after a motion event is detected. This value configures for how long that occupancy sensor will stay active if no further motion events are detected. Note: Vivint's reporting of motion events over the event stream can be a little inconsistent, at times. As a recommendation, don't plan on creating HomeKit automations that respond to Vivint motion events.
 * **ignoreDeviceTypes** - The array containing the device types that should be ignored. Allowed types: "thermostat_device", "door_lock_device", "garage_door_device", "camera_device", "wireless_sensor", "security_sensor_device", "phillips_hue_bridge_device", "multilevel_switch_device". Could also be used to ignore individual devices by ID or Equipment Code.
 * **logDeviceList** - If checked, shows data for all configured Vivint devices in the log.
 * **showPanelRebootSwitch** - *(Off by default)* Adds a momentary "Reboot" switch service to the Vivint Panel accessory that sends `POST /api/systems/{panelId}/reboot-panel` and switches itself back off after 1 second. Requires a Vivint account with admin permissions. Toggling this updates the Panel accessory in place (no re-pairing; room and automations stay).
@@ -129,10 +145,22 @@ Configuration options overview:
 * **hksvVideoProcessing** - How HKSV recordings are encoded when `enableHksv` is on: `copy` (default) passes the camera's H.264 video through unchanged (light on CPU); `transcode` re-encodes with libx264 to match HomeKit's negotiated resolution, bitrate, and 4-second keyframe interval (heavier on CPU; try this if recordings fail or time out on your camera model). Audio is included only when "Record Audio" is enabled in the Home app and the camera reports an audio stream.
 * **hksvStream** - Which camera stream HKSV records from: `hd` (default) or `sd` (falls back to HD for cameras without an SD stream).
 * **hksvMotionTimeoutSecs** - How long camera motion stays active per Vivint motion event when `enableHksv` is on (5 to 120 seconds, default `15`). Repeated motion events extend the window up to a 3-minute safety cap.
-* **showCameraConfig** - Log [homebridge-camera-ffmpeg](https://github.com/Sunoo/homebridge-camera-ffmpeg) configuration for all detected cameras. The output includes each camera's RTSP URL with the panel login and password (that is what another camera plugin needs), so treat that log output like a password and turn the option off again afterwards. This is the only setting that writes credentials to the log.
+* **showCameraConfig** - Log [homebridge-camera-ffmpeg](https://github.com/homebridge-plugins/homebridge-camera-ffmpeg) configuration for all detected cameras. The output includes each camera's RTSP URL with the panel login and password (that is what another camera plugin needs), so treat that log output like a password and turn the option off again afterwards. This is the only setting that writes credentials to the log.
+
+## Support & Sponsorship
+
+If you find this plugin useful and would like to support ongoing development and maintenance, consider sponsoring or leaving a tip:
+
+* [GitHub Sponsors](https://github.com/sponsors/balansse)
+* [Ko-fi](https://ko-fi.com/balansse)
+* [PayPal](https://paypal.me/balansse)
 
 ## Credits
 
- * @timcharper - https://github.com/timcharper/homebridge-vivint - The original creator of the homebridge-vivint plugin
- * @dgreif - https://github.com/dgreif/ring - The base for vivint-homebridge custom UI for entering login and MFA codes.
- * @natekspencer - https://github.com/natekspencer/vivintpy & https://github.com/natekspencer/hacs-vivint - Reference implementations (MIT) for Vivint's OAuth PKCE authentication flow, gRPC garage & security services, panel reboot, sensor bypass, and wireless sensor classification.
+* [@timcharper](https://github.com/timcharper/homebridge-vivint) - The original creator of the `homebridge-vivint` plugin.
+* [@dgreif](https://github.com/dgreif/ring) - The base for the `homebridge-vivint` custom UI for entering login and MFA codes.
+* [@natekspencer](https://github.com/natekspencer/vivintpy) ([`vivintpy`](https://github.com/natekspencer/vivintpy) & [`hacs-vivint`](https://github.com/natekspencer/hacs-vivint)) - Reference implementations (MIT) for Vivint's OAuth PKCE authentication flow, gRPC garage & security services, panel reboot, sensor bypass, and wireless sensor classification.
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
