@@ -637,9 +637,10 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
       assert.deepStrictEqual(leaked.filter((k) => k !== 'panelUser'), [], `leaked: ${leaked.join(', ')}\n${lines.join('\n')}`)
     })
 
-    it('logs no unhandled errors', function () {
+    it('logs no unhandled errors or plugin identifier warnings', function () {
       const hits = FATAL_PATTERNS.filter((p) => p.test(hb.log)).map(String)
       assert.deepStrictEqual(hits, [], hb.tail(80))
+      assert.doesNotMatch(hb.log, /incorrect plugin identifier/, 'registered under scoped @balansse/homebridge-vivint')
     })
 
     it('makes no unexpected outbound connections', function () {
@@ -841,20 +842,63 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
       await waitFor(() => /Adding \d+ accessories/.test(hb2.log), { timeout: 60000, message: 'bootstrap' })
     }
 
-    it('keeps accessories cached by older versions (no panelId) and records their panel', async function () {
+    it('keeps accessories cached by older versions (no panelId, legacy plugin name) and records their panel', async function () {
       await hb2.stop()
       // Settle the cache first (earlier tests leave a re-classified accessory behind)
       await startHb2({ motionDetectedOccupancySensorMins: 1, lowBatteryLevel: 15 })
       await hb2.stop()
-      const cached = stripPanelIds()
+      const cacheBefore = readCache()
+      cacheBefore.forEach((acc) => {
+        delete acc.context.panelId
+        acc.plugin = 'homebridge-vivint'
+      })
+      fs.writeFileSync(cacheFile(), JSON.stringify(cacheBefore))
+      const cached = cacheBefore.length
       assert.ok(cached > 10)
       await startHb2({ motionDetectedOccupancySensorMins: 1, lowBatteryLevel: 15 })
       assert.match(hb2.log, /Removing 0 accessories/)
       assert.match(hb2.log, /Adding 0 accessories/)
+      assert.doesNotMatch(hb2.log, /incorrect plugin identifier/)
       await hb2.stop()
       const cache = readCache()
       assert.strictEqual(cache.length, cached)
       assert.deepStrictEqual([...new Set(cache.map((acc) => acc.context.panelId))], [PANEL_ID])
+    })
+
+    it('keeps the cached panel when panelId is unset and Vivint returns systems in a different order (#133)', async function () {
+      // Cache currently holds PANEL_ID (Home) accessories; reverse authuser order so Cabin (14) comes first
+      mock.reverseSystemOrder = true
+      try {
+        await startHb2({})
+        assert.match(hb2.log, new RegExp(`keeping cached system \\[PanelId\\]:${PANEL_ID} \\[Name\\]:Home`))
+        assert.match(hb2.log, /Removing 0 accessories/)
+        assert.match(hb2.log, /Adding 0 accessories/)
+        const accs = await hap.accessories()
+        assert.ok(accs.some((a) => a.name === 'Front Door'), 'Home accessories preserved')
+        assert.ok(!accs.some((a) => a.name === 'Cabin Door'), 'did not switch to Cabin')
+        hb2.assertAlive()
+        assert.ok(!FATAL_PATTERNS.some((p) => p.test(hb2.log)), hb2.tail(80))
+      } finally {
+        mock.reverseSystemOrder = false
+      }
+    })
+
+    it('does not wipe cached accessories when Vivint returns an empty device list on startup', async function () {
+      await hb2.stop()
+      const cachedBefore = readCache().length
+      assert.ok(cachedBefore > 10)
+      mock.override((r) => r.method === 'GET' && r.path === `/api/systems/${PANEL_ID}`, {
+        status: 200,
+        body: { system: { panid: PANEL_ID, pnlctx: { ts: SNAPSHOT_TS }, par: [{ parid: PARTITION_ID, s: 0, d: [] }] } },
+        times: 1,
+      })
+      hb2 = new HomebridgeProcess({ storage: hb.storage, hapPort: hb.hapPort, mockPort, certPath: certs.cert, platformConfig: {} })
+      hb2.start()
+      await waitFor(() => /Vivint returned an empty device list for panel 13; keeping \d+ cached accessories.*Retrying in/.test(hb2.log),
+        { timeout: 60000, message: 'empty snapshot guarded and retried' })
+      assert.doesNotMatch(hb2.log, /Removing \d+ accessories/, 'did not unregister cached accessories')
+      await hb2.stop()
+      assert.strictEqual(readCache().length, cachedBefore, 'cache preserved on disk')
     })
 
     it('switches to the configured panelId, replacing the other system\'s accessories (#133)', async function () {
@@ -901,7 +945,10 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
       assert.ok(!/Error while bootstrapping accessories/.test(hb2.log))
     })
 
-    it('sets up a camera listed in doorbellCameraIds as a doorbell, and back, without re-creating it (#12, #32)', async function () {
+    it('sets up a camera listed in doorbellCameraIds (or advertising Doorbell capability) as a doorbell, and back, without re-creating it (#12, #32)', async function () {
+      await hb2.stop()
+      // Previous multi-system test left the cache on Cabin (14); explicitly switch back to Home (13) first
+      await startHb2({ panelId: PANEL_ID })
       await hb2.stop()
       const services = async (name) => {
         const acc = (await hap.accessories()).find((a) => a.name === name)
@@ -918,6 +965,23 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
         return s.types.includes(T.Doorbell) && s
       }, { message: 'Garage Camera with a Doorbell service' })
       assert.ok(asDoorbell.types.includes(T.ContactSensor), 'doorbell button sensor')
+
+      // CapabilityCategoryType.Doorbell (2) detects a doorbell automatically even without doorbellCameraIds
+      await hb2.stop()
+      const orig71 = mock.deviceOverrides[71]
+      mock.deviceOverrides[71] = { ...orig71, caca: [{ t: 1, ca: [3] }, { t: 2, ca: [4] }] }
+      try {
+        await startHb2({})
+        assert.match(hb2.log, /Removing 0 accessories/)
+        assert.match(hb2.log, /Adding 0 accessories/)
+        const autoDoorbell = await waitFor(async () => {
+          const s = await services('Garage Camera')
+          return s.types.includes(T.Doorbell) && s
+        }, { message: 'Garage Camera auto-detected as doorbell via CapabilityCategory' })
+        assert.strictEqual(autoDoorbell.aid, asDoorbell.aid, 'same accessory on auto doorbell detection')
+      } finally {
+        mock.deviceOverrides[71] = orig71
+      }
 
       // A ring (DingDong) rings the HomeKit doorbell. HomeKit receives the ring and the button pulse as events,
       // which this HTTP client does not subscribe to, so the log line is checked instead.

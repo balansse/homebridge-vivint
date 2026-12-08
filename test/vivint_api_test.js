@@ -208,6 +208,25 @@ describe('VivintApi', function () {
         assert.ok(!logs.some(([, m]) => /Using the first/.test(m)))
         assert.ok(logs.some(([l, m]) => l === 'info' && m === 'Found Vivint system [PanelId]:13 [Name]:(unnamed)'))
       })
+
+      it('keeps preferredPanelId from cache when panelId is unset and Vivint returns systems in a different order (#133)', async function () {
+        VivintApi = VivintApiModule({}, log)
+        script = [twoSystems(), { body: { system: { panid: 14, pnlctx: { ts: 't' }, par: [{ parid: 2, d: [] }] } } }, panelLogin]
+        const api = await VivintApi.login({ refreshToken: 's=one' }, { preferredPanelId: 14 })
+        assert.strictEqual(api.panelId, 14)
+        assert.strictEqual(calls[1].url, 'https://www.vivintsky.com/api/systems/14')
+        assert.ok(logs.some(([l, m]) => l === 'warn' && /keeping cached system \[PanelId\]:14 \[Name\]:Cabin/.test(m)))
+      })
+
+      it('lets explicit config.panelId override preferredPanelId and falls back to first when preferredPanelId is absent', async function () {
+        VivintApi = VivintApiModule({ panelId: 13 }, log)
+        script = [twoSystems(), systemInfo, panelLogin]
+        assert.strictEqual((await VivintApi.login({ refreshToken: 's=one' }, { preferredPanelId: 14 })).panelId, 13)
+
+        VivintApi = VivintApiModule({}, log)
+        script = [twoSystems(), systemInfo, panelLogin]
+        assert.strictEqual((await VivintApi.login({ refreshToken: 's=one' }, { preferredPanelId: 999 })).panelId, 13)
+      })
     })
 
     it('sends device commands as a raw JSON string with the session cookie', async function () {

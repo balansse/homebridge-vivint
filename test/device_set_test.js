@@ -652,5 +652,15 @@ describe('DeviceSet', function () {
       assert.strictEqual(DeviceSet.createDeviceAccessory(windowSensorData()).context.deviceClassName, 'ContactSensor')
       assert.strictEqual(DeviceSet.createDeviceAccessory(motionSensorData()).context.deviceClassName, 'MotionSensor')
     })
+
+    it('quietly ignores Vivint infrastructure/internal device types observed on live panels', function () {
+      const infoLogs = []
+      const log = Object.assign(() => {}, { debug() {}, info: (...a) => infoLogs.push(a.join(' ')), warn() {}, error() {} })
+      DeviceSet = DeviceSetModule({}, log, MockHomebridge, mockVivintApi)
+      for (const type of ['lgit_poe_wifi_bridge_ble_device', 'zigbee_bridge_device', 'display_device', 'sound_effect_handling', 'photo_frame_service']) {
+        assert.strictEqual(DeviceSet.createDeviceAccessory({ Id: 500, Type: type, Name: type }), null)
+      }
+      assert.deepStrictEqual(infoLogs, [])
+    })
   })
 })

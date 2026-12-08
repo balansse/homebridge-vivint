@@ -1,6 +1,6 @@
 var Service;
 
-const PluginName = "homebridge-vivint"
+const PluginName = "@balansse/homebridge-vivint"
 const PlatformName = "Vivint"
 const VivintApiModule = require("./lib/vivint_api.js")
 const DeviceSetModule = require("./lib/device_set.js")
@@ -68,18 +68,47 @@ module.exports = function (homebridge) {
       let VivintApi = VivintApiModule(config, log, { storagePath })
       // Shared by every attempt: a login stores the rotated refresh token here
       const creds = {refreshToken: config.refreshToken}
-      // Start logging in right away; bootstrapping waits until cached accessories are restored.
-      this.vivintApiPromise = VivintApi.login(creds)
-      // Avoid an unhandled rejection before didFinishLaunching attaches its handlers
-      this.vivintApiPromise.catch(() => {})
 
       const launched = new Promise((resolve) => api.on('didFinishLaunching', resolve))
 
+      // Derive the panelId already recorded on cached accessories (if any) so multi-system accounts
+      // do not accidentally switch panels if Vivint returns `u.system` in a different order across logins.
+      const preferredPanelIdFromCache = () => {
+        const counts = new Map()
+        for (const acc of this.cachedAccessories) {
+          const pid = acc && acc.context && acc.context.panelId
+          if (pid !== undefined && pid !== null && `${pid}` !== '') {
+            const key = `${pid}`
+            counts.set(key, (counts.get(key) || 0) + 1)
+          }
+        }
+        let best
+        let bestCount = 0
+        for (const [pid, count] of counts.entries()) {
+          if (count > bestCount) {
+            best = pid
+            bestCount = count
+          }
+        }
+        return best
+      }
+
       // Login and PubNub connect are retried with backoff after errors a later attempt can fix (#204).
       // An invalid refresh token or a configuration error is final.
-      const connect = async (attempt) => {
-        const vivintApi = await (attempt === 1 ? this.vivintApiPromise : VivintApi.login(creds))
+      const connect = async () => {
+        const preferredPanelId = preferredPanelIdFromCache()
+        const vivintApi = await VivintApi.login(creds, { preferredPanelId })
         if (this.stopped) throw new StartupCancelled()
+
+        const snapshotDevices = (vivintApi.deviceSnapshot() && vivintApi.deviceSnapshot().Devices) || []
+        const cachedForPanel = this.cachedAccessories.filter((acc) => {
+          const pid = acc.context && acc.context.panelId !== undefined ? acc.context.panelId : vivintApi.defaultPanelId
+          return `${pid}` === `${vivintApi.panelId}`
+        })
+        if (snapshotDevices.length === 0 && cachedForPanel.length > 0) {
+          throw new Error(`Vivint returned an empty device list for panel ${vivintApi.panelId}; keeping ${cachedForPanel.length} cached accessories`)
+        }
+
         const pubNub = await vivintApi.connectPubNub()
         if (this.stopped) {
           this.stopPubNub(pubNub)

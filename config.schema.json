@@ -33,7 +33,7 @@
         "panelId": {
             "type": "integer",
             "title": "Vivint system (panel ID)",
-            "description": "Only needed if your Vivint account has more than one system. On startup the log lists every system as 'Found Vivint system [PanelId]:... [Name]:...'. Leave empty to use the first one."
+            "description": "Only needed if your Vivint account has more than one system. Enter Vivint's internal numeric Panel ID (not the service number, communication ID, or system name). Leave blank first and restart Homebridge to see 'Found Vivint system [PanelId]:... [Name]:...' in the log, then paste that number here to pin your system (Vivint may return multiple systems in varying order)."
         },
         "apiLoginRefreshSecs": {
             "type": "integer",
@@ -98,7 +98,7 @@
         },
         "doorbellCameraIds": {
           "title": "Doorbell cameras",
-          "description": "Cameras whose name contains 'doorbell' are set up as doorbells automatically. Add the name or ID of any other doorbell camera here (the log lists every camera with its ID on startup) to get ring notifications.",
+          "description": "Vivint doorbell models (such as DBC300/DBC350 and cameras advertising doorbell capability) and cameras whose name contains 'doorbell' are set up as doorbells automatically. Add the name or ID of any other doorbell camera here (the log lists every camera with its ID on startup) to get ring notifications.",
           "type": "array",
           "uniqueItems": true,
           "items": {
@@ -108,7 +108,7 @@
         },
         "cameraMotionFromDeter": {
           "title": "Camera motion from Smart Deter messages",
-          "description": "Some cameras (such as Vivint ODC400 outdoor cameras) never report a person in view and send a Smart Deter message (deter_on_duty, true or false) on motion instead. Turn this on if a camera never shows motion in HomeKit (including for HKSV recording); the log suggests it when such a message arrives. Unconfirmed: these messages might also be sent when Smart Deter switches on/off by schedule.",
+          "description": "Vivint Pro cameras (including DBC350 Doorbell, IDC350 Indoor, and ODC400 Outdoor) often never send 'person in view' and send a Smart Deter message (deter_on_duty, even false) on motion instead. Turn this on if a camera never shows motion in HomeKit or never triggers HKSV recordings; the log suggests it when such a message arrives. Unconfirmed: these messages might also be sent when Smart Deter switches on/off by schedule.",
           "type": "boolean"
         },
         "cameraMotionFromStatus": {

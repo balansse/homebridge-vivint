@@ -92,6 +92,7 @@ class MockVivint {
     // Real PubNub timetokens are 10^-7 s since the epoch; pubnub >= 9 drops messages older than its subscription start
     this.timetoken = BigInt(Date.now()) * 10000n
     this.securityStatus = 0
+    this.reverseSystemOrder = false // simulates Vivint returning u.system in a different order across logins
     this.deviceOverrides = {} // { [deviceId]: partial raw device fields merged into the snapshot }
     this.extraDevices = [] // additional raw devices appended to systemInfo snapshots for targeted tests
     this.mfaRequired = false
@@ -271,14 +272,17 @@ class MockVivint {
       return json(200, {})
     }
     if (req.method === 'GET' && p === '/api/authuser') {
+      const systems = this.reverseSystemOrder
+        ? [{ panid: SECOND_PANEL_ID, sn: 'Cabin' }, { panid: PANEL_ID, sn: 'Home' }]
+        : [{ panid: PANEL_ID, sn: 'Home' }, { panid: SECOND_PANEL_ID, sn: 'Cabin' }]
       if (hasValidBearer()) {
-        return json(200, { u: { mbc: CHANNEL, system: [{ panid: PANEL_ID, sn: 'Home' }, { panid: SECOND_PANEL_ID, sn: 'Cabin' }] } })
+        return json(200, { u: { mbc: CHANNEL, system: systems } })
       }
       if (req.headers.authorization) return json(401, { msg: 'invalid bearer token' })
       const cookie = req.headers.cookie || ''
       if (cookie === SENTINELS.loginCookie && this.mfaRequired && !this.mfaValidated) return json(401, { msg: 'mfa required' })
       if (!cookie.includes('SENTINEL_')) return json(401, { msg: 'unauthorized' })
-      return json(200, { u: { mbc: CHANNEL, system: [{ panid: PANEL_ID, sn: 'Home' }, { panid: SECOND_PANEL_ID, sn: 'Cabin' }] } }, {
+      return json(200, { u: { mbc: CHANNEL, system: systems } }, {
         'set-cookie': [`${SENTINELS.rotatedToken}; Path=/; HttpOnly; Secure`, 'other=1; Path=/'],
       })
     }

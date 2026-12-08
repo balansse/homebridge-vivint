@@ -2,6 +2,16 @@
 ### Changes
 - Added GitHub Sponsors (`https://github.com/sponsors/balansse`) to `package.json` `funding` (for Homebridge UI's Donate modal and `npm fund`), aligned `.github/FUNDING.yml` and README sponsorship badges/links, added full Apache 2.0 `LICENSE` text with matching `package.json` `"license": "Apache-2.0"`, added `SECURITY.md` and `.github/ISSUE_TEMPLATE/config.yml`, and updated the README header with a dark-mode-compatible vector logo and updated Node.js/config documentation.
 
+## Unreleased
+### Changes
+- Doorbell cameras are now detected automatically from Vivint's `CapabilityCategory` (`CapabilityCategoryType.Doorbell`) and doorbell model types (`vivint_dbc*` / `vivotek_db*`), in addition to camera names containing "doorbell" and `doorbellCameraIds` (#12, #32). Existing cameras are updated in place without re-creating the accessory.
+- Quieted startup log noise for Vivint internal/infrastructure device types observed on live panels (`lgit_poe_wifi_bridge_ble_device`, `zigbee_bridge_device`, `display_device`, `sound_effect_handling`, `photo_frame_service`).
+
+### Fixes
+- Multi-system Vivint accounts no longer lose HomeKit rooms and automations when `panelId` is not set and Vivint returns `u.system` in a different order across logins (or when switching to an OAuth login with multiple systems): startup now waits until cached accessories are restored and keeps the already-cached `panelId` if it is still present on the account, logging a warning recommending pinning `panelId` (#133).
+- Guarded against wiping all cached HomeKit accessories if Vivint returns an empty device snapshot on startup: the plugin now keeps cached accessories and retries with backoff instead of unregistering them.
+- Registered the platform under its scoped package identifier (`@balansse/homebridge-vivint`) instead of `homebridge-vivint`, eliminating Homebridge's "tried to register with an incorrect plugin identifier" startup warning while preserving existing cached accessories.
+
 ## 2.0.0-beta.3 (2026-12-07)
 ### Changes
 - Added opt-in OAuth PKCE authentication (`authMethod: "oauth"`, default `"legacy"`). Supports SMS/email and authenticator-app (TOTP) 2FA in the Homebridge Config UI and `npm run mfa -- --oauth`, and persists Vivint's single-use rotating refresh tokens in `vivint-oauth-token.json` under Homebridge's storage directory (#163, #186).

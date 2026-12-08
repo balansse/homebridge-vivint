@@ -338,6 +338,26 @@ describe('Camera', function () {
       assert.strictEqual(Camera.isDoorbell(cam([undefined, 'Front Door'], 5), config), true, 'sanitized name variant')
       assert.strictEqual(Camera.isDoorbell(cam(['Patio'], 5), { doorbellCameraIds: 'Patio' }), false, 'ignores a non-list value')
     })
+
+    it('detects doorbells automatically from CapabilityCategory (Doorbell=2) and Vivint/Vivotek doorbell models', function () {
+      // Field-confirmed DBC350 Doorbell CapabilityCategory includes { Type: 2, Capability: [4] }
+      assert.strictEqual(Camera.isDoorbell({
+        id: 50,
+        names: ['Front Entrance'],
+        capabilityCategory: [{ Type: 1, Capability: [3, 5] }, { Type: 2, Capability: [4] }],
+      }), true)
+      // Indoor/outdoor IDC350/ODC400 cameras only advertise Type 1, 11, 8
+      assert.strictEqual(Camera.isDoorbell({
+        id: 46,
+        names: ['Front Porch'],
+        capabilityCategory: [{ Type: 1, Capability: [3, 5] }, { Type: 11, Capability: [61] }, { Type: 8, Capability: [31] }],
+        actualType: 'vivint_odc400_camera_device',
+      }), false)
+      assert.strictEqual(Camera.isDoorbell({ id: 50, names: ['Front Entrance'], actualType: 'vivint_dbc350_camera_device' }), true)
+      assert.strictEqual(Camera.isDoorbell({ id: 50, names: ['Front Entrance'], actualType: 'vivint_dbc300_camera_device' }), true)
+      assert.strictEqual(Camera.isDoorbell({ id: 50, names: ['Front Entrance'], actualType: 'vivotek_db8332_camera_device' }), true)
+      assert.strictEqual(Camera.isDoorbell({ id: 47, names: ['Garage'], actualType: 'vivint_idc350_camera_device' }), false)
+    })
   })
 
   describe('live streaming (#171, #174, #134)', function () {
