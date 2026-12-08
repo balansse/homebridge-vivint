@@ -848,5 +848,28 @@ describe('DeviceSet', function () {
         assert.strictEqual(therm.getOperatingMode(), expected, `OperatingMode ${mode}`)
       }
     })
+
+    it('updates AccessoryInformation FirmwareRevision live on startup, snapshot, and PubNub patch', function () {
+      DeviceSet = DeviceSetModule({}, silentLog, MockHomebridge, mockVivintApi)
+      const panelInfo = { Id: 1, Type: 'primary_touch_link_device', Name: 'Home Panel', Status: 0, CurrentSoftwareVersion: '3.25.0' }
+      const panelAcc = DeviceSet.createDeviceAccessory(panelInfo)
+      const infoSvc = panelAcc.getService(Service.AccessoryInformation)
+      assert.strictEqual(infoSvc.valueOf(Characteristic.FirmwareRevision), '3.25.0')
+
+      // Cached accessory bound with newer firmware on startup updates immediately
+      const ds = new DeviceSet()
+      ds.bindAccessory(panelAcc, { ...panelInfo, CurrentSoftwareVersion: '3.26.0' })
+      assert.strictEqual(infoSvc.valueOf(Characteristic.FirmwareRevision), '3.26.0')
+
+      // Live PubNub patch updates FirmwareRevision
+      ds.devicesById[1].handlePatch({ Id: 1, CurrentSoftwareVersion: '3.27.0' })
+      assert.strictEqual(infoSvc.valueOf(Characteristic.FirmwareRevision), '3.27.0')
+
+      // Snapshot updates FirmwareRevision too, and blank/0 values do not overwrite it
+      ds.devicesById[1].handleSnapshot({ ...panelInfo, CurrentSoftwareVersion: '3.28.0' })
+      assert.strictEqual(infoSvc.valueOf(Characteristic.FirmwareRevision), '3.28.0')
+      ds.devicesById[1].handlePatch({ Id: 1, CurrentSoftwareVersion: '' })
+      assert.strictEqual(infoSvc.valueOf(Characteristic.FirmwareRevision), '3.28.0')
+    })
   })
 })

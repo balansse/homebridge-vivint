@@ -1555,6 +1555,20 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
           message: 'history changed_by logged',
         })
 
+        // PubNub firmware version update refreshes AccessoryInformation.FirmwareRevision live
+        mock.pushPubNub({
+          t: 'account_partition',
+          op: 'u',
+          panid: PANEL_ID,
+          parid: PARTITION_ID,
+          da: { d: [{ _id: 1, csv: '3.26.0' }] },
+        })
+        const panelFwRef = await oauthHap.find('Panel', T.AccessoryInformation, T.FirmwareRevision)
+        await waitFor(async () => (await oauthHap.get(panelFwRef)).value === '3.26.0', {
+          timeout: 5000,
+          message: 'Panel FirmwareRevision updated live via PubNub',
+        })
+
         // Never leaked tokens
         assert.ok(!hbOAuth.log.includes(SENTINELS.oauthAccessPrefix), 'OAuth access token not logged')
         assert.ok(!FATAL_PATTERNS.some((p) => p.test(hbOAuth.log)), hbOAuth.tail(80))

@@ -3,7 +3,7 @@ const http = require('http')
 
 // Short-form HAP type UUIDs
 const T = {
-  AccessoryInformation: '3E', Name: '23',
+  AccessoryInformation: '3E', Name: '23', FirmwareRevision: '52',
   ContactSensor: '80', ContactSensorState: '6A',
   MotionSensor: '85', MotionDetected: '22',
   OccupancySensor: '86', OccupancyDetected: '71',
