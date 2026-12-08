@@ -44,7 +44,7 @@
   },
   "devDependencies": {
     "fs-extra": "^10.1.0",
-    "mocha": "^10.0.0"
+    "mocha": "^12.0.3"
   },
   "homepage": "https://github.com/balansse/homebridge-vivint#readme",
   "funding": [
