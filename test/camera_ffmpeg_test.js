@@ -64,6 +64,18 @@ const available = ffmpegPath && fs.existsSync(ffmpegPath)
     })
   })
 
+  // Strip RTSP-demuxer-only options when exercising generated args against a local fixture file
+  function adaptRtspArgsForLocalFile(args, file, { realtime = false } = {}) {
+    for (const flag of ['-rtsp_transport', '-allowed_media_types', '-reorder_queue_size']) {
+      const idx = args.indexOf(flag)
+      if (idx !== -1) args.splice(idx, 2)
+    }
+    const iIdx = args.indexOf('-i')
+    if (realtime && iIdx !== -1) args.splice(iIdx, 0, '-re')
+    args[args.indexOf('RTSP_URL')] = file
+    return args
+  }
+
   /** Streams `file` with the plugin's arguments until video packets arrive (or ffmpeg exits / 10s pass). */
   async function stream({ mode, file, withAudio }) {
     const video = await bind()
@@ -72,17 +84,14 @@ const available = ffmpegPath && fs.existsSync(ffmpegPath)
     let returnAudioPort = await freeUdpPort()
     while (returnAudioPort === returnVideoPort) returnAudioPort = await freeUdpPort()
     const key = Buffer.alloc(30, 7)
-    const args = Camera.buildStreamArgs({
+    const args = adaptRtspArgsForLocalFile(Camera.buildStreamArgs({
       mode, rtspTransport: 'tcp', rtspUrl: 'RTSP_URL', withAudio,
-      request: { video: { width: 640, height: 360, fps: 30, pt: 99 }, audio: { pt: 110 } },
+      request: { video: { width: 640, height: 360, fps: 30, pt: 99, max_bit_rate: 299, mtu: 1316 }, audio: { pt: 110, sample_rate: 16, max_bit_rate: 24, channel: 1 } },
       session: {
         address: '127.0.0.1', videoPort: video.address().port, returnVideoPort, videoSSRC: 1, videoSRTP: key,
         audioPort: audio.address().port, returnAudioPort, audioSSRC: 2, audioSRTP: key,
       },
-    })
-    // A local file instead of RTSP: drop the RTSP transport option, read in real time like a camera
-    args.splice(args.indexOf('-rtsp_transport'), 2, '-re')
-    args[args.indexOf('RTSP_URL')] = file
+    }), file, { realtime: true })
 
     return new Promise((resolve) => {
       const proc = cp.spawn(ffmpegPath, args)
@@ -139,6 +148,18 @@ const available = ffmpegPath && fs.existsSync(ffmpegPath)
     assert.strictEqual(res.videoPackets, 0)
   })
 
+  it('buildSnapshotArgs produces a valid scaled JPEG with the bundled ffmpeg', function () {
+    const args = adaptRtspArgsForLocalFile(
+      Camera.buildSnapshotArgs({ rtspTransport: 'tcp', rtspUrl: 'RTSP_URL', width: 320 }),
+      withAudioFile
+    )
+    const res = cp.spawnSync(ffmpegPath, args, { timeout: 10000 })
+    assert.strictEqual(res.status, 0, `ffmpeg exit ${res.status}\n${String(res.stderr)}`)
+    assert.ok(res.stdout.length > 500, `expected non-empty JPEG, got ${res.stdout.length} bytes`)
+    assert.strictEqual(res.stdout.subarray(0, 2).toString('hex'), 'ffd8', 'JPEG SOI marker')
+    assert.strictEqual(res.stdout.subarray(-2).toString('hex'), 'ffd9', 'JPEG EOI marker')
+  })
+
   describe('HKSV fragmented MP4 recording (#63)', function () {
     const recordingConfig = {
       prebufferLength: 4000,
@@ -167,16 +188,13 @@ const available = ffmpegPath && fs.existsSync(ffmpegPath)
     }
 
     function recordFile({ videoProcessing, file, includeAudio }) {
-      const args = buildRecordingArgs({
+      const args = adaptRtspArgsForLocalFile(buildRecordingArgs({
         rtspUrl: 'RTSP_URL',
         rtspTransport: 'tcp',
         videoProcessing,
         recordingConfig,
         includeAudio,
-      })
-      // Replace RTSP transport option with local file input (run faster than real time for fast CI)
-      args.splice(args.indexOf('-rtsp_transport'), 2)
-      args[args.indexOf('RTSP_URL')] = file
+      }), file)
 
       return new Promise((resolve, reject) => {
         const proc = cp.spawn(ffmpegPath, args)

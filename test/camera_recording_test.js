@@ -97,6 +97,11 @@ describe('Camera HKSV recording (#63)', function () {
 				recordingConfig: SELECTED_CONFIG,
 			})
 			assert.strictEqual(argAfter(args, '-rtsp_transport'), 'tcp')
+			assert.strictEqual(argAfter(args, '-allowed_media_types'), 'video')
+			assert.strictEqual(argAfter(args, '-probesize'), '131072')
+			assert.strictEqual(argAfter(args, '-analyzeduration'), '500000')
+			assert.strictEqual(argAfter(args, '-flags'), '+low_delay')
+			assert.strictEqual(argAfter(args, '-reorder_queue_size'), '0')
 			assert.strictEqual(argAfter(args, '-i'), 'rtsp://panel:p%40ss@10.0.0.5:554/hd')
 			assert.strictEqual(argAfter(args, '-map'), '0:v:0')
 			assert.strictEqual(argAfter(args, '-codec:v'), 'copy')
@@ -117,6 +122,8 @@ describe('Camera HKSV recording (#63)', function () {
 				includeAudio: false,
 			})
 			assert.strictEqual(argAfter(args, '-rtsp_transport'), 'udp')
+			assert.strictEqual(argAfter(args, '-allowed_media_types'), 'video')
+			assert.ok(!args.includes('-reorder_queue_size'), 'UDP keeps reorder queue')
 			assert.strictEqual(argAfter(args, '-codec:v'), 'libx264')
 			assert.strictEqual(argAfter(args, '-profile:v'), 'main')
 			assert.strictEqual(argAfter(args, '-level:v'), '3.2')
@@ -137,6 +144,7 @@ describe('Camera HKSV recording (#63)', function () {
 				recordingConfig: SELECTED_CONFIG,
 				includeAudio: true,
 			})
+			assert.ok(!argsLc.includes('-allowed_media_types'), 'audio enabled negotiates audio+video')
 			assert.ok(!argsLc.includes('-an'))
 			assert.ok(argsLc.includes('0:a:0?'))
 			assert.strictEqual(argAfter(argsLc, '-codec:a'), 'libfdk_aac')

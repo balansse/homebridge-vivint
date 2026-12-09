@@ -581,28 +581,34 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
     const streamFfmpegRunning = (videoPort) => cp.execFileSync('ps', ['-A', '-o', 'args='], { encoding: 'utf8' })
       .split('\n').some((l) => l.includes(`srtp://127.0.0.1:${videoPort}?`))
 
-    it('answers a live-stream start with an error when the camera is unreachable, and frees the stream slot (#134)', async function () {
-      // The mock camera URL (rtsp://127.0.0.1:9) refuses connections, so real ffmpeg exits before sending video
+    it('answers a live-stream start immediately and frees the stream slot when the camera is unreachable (#134)', async function () {
+      // The mock camera URL (rtsp://127.0.0.1:9) refuses connections: START answers right away once ffmpeg
+      // spawns, then ffmpeg exits before sending video and forceStopStreamingSession frees the HAP slot.
       const stream = await streamSetup('Front Doorbell', streamPortBase)
       const first = await stream.setup()
       assert.strictEqual(first.res.status, 0)
       assert.strictEqual(first.status, 0, 'SetupEndpoints SUCCESS')
 
       const logStart = hb.log.length
+      const t0 = Date.now()
       const res = await stream.start(first.sessionId)
-      assert.notStrictEqual(res.status, 0, `expected the START to fail, got ${JSON.stringify(res)}`)
+      assert.strictEqual(res.status, 0, `expected immediate START ack on spawn, got ${JSON.stringify(res)}`)
+      assert.ok(Date.now() - t0 < 1500, `START answered too slowly (${Date.now() - t0}ms)`)
+      await waitFor(
+        () => /Stream for session \S+ failed: ffmpeg exited with code \d+ before sending video/.test(hb.log.slice(logStart)),
+        { timeout: 10000, message: 'unreachable camera failure logged' }
+      )
       const log = hb.log.slice(logStart)
       assert.match(log, /\[Front Doorbell\] Starting stream for session \S+ \(video: copy, audio: no, RTSP over tcp\)/)
-      assert.match(log, /Stream for session \S+ failed: ffmpeg exited with code \d+ before sending video/)
       assert.ok(log.includes('-codec:v copy'), 'copy pipeline used by default')
+      assert.ok(log.includes('-bsf:v dump_extra=k'), 'inline SPS/PPS dump_extra enabled')
 
-      const again = await stream.setup()
-      assert.strictEqual(again.status, 0, 'SetupEndpoints SUCCESS again (not BUSY)')
-      assert.ok(!streamFfmpegRunning(streamPortBase), 'no leftover stream ffmpeg')
+      await waitFor(async () => (await stream.setup()).status === 0, { timeout: 5000, message: 'SetupEndpoints SUCCESS again (not BUSY)' })
+      await waitFor(() => !streamFfmpegRunning(streamPortBase), { timeout: 5000, message: 'no leftover stream ffmpeg' })
       hb.assertAlive()
     })
 
-    it('answers a live-stream start in time when the camera hangs, then stops it after 15s without video (#134)', async function () {
+    it('answers a live-stream start immediately when the camera hangs, then stops it after 15s without video (#134)', async function () {
       this.timeout(60000)
       const stream = await streamSetup('Garage Camera', streamPortBase + 4000)
       const first = await stream.setup()
@@ -613,16 +619,16 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
       const res = await stream.start(first.sessionId)
       const answeredAfter = Date.now() - t0
       assert.strictEqual(res.status, 0, `START answered with ${JSON.stringify(res)}`)
-      assert.ok(answeredAfter < 3000, `answered after ${answeredAfter}ms (HAP warns at 3s)`)
-      assert.ok(streamFfmpegRunning(streamPortBase + 4000), 'ffmpeg is waiting for the camera')
-      assert.ok(mock.hangSockets.length > 0, 'ffmpeg connected to the hanging camera')
+      assert.ok(answeredAfter < 1500, `answered after ${answeredAfter}ms (immediate on spawn, well below HAP 3s warning)`)
+      await waitFor(() => streamFfmpegRunning(streamPortBase + 4000), { timeout: 5000, message: 'ffmpeg running for hanging camera' })
+      await waitFor(() => mock.hangSockets.length > 0, { timeout: 5000, message: 'ffmpeg connected to hanging camera' })
 
       // Still in use until the watchdog fires
       assert.strictEqual((await stream.setup()).status, 1, 'BUSY while the stream is open')
       await waitFor(() => /\[Garage Camera\] No video from the camera within 15s; stopping stream/.test(hb.log.slice(logStart)),
         { timeout: 25000, message: 'first-frame watchdog' })
       await waitFor(async () => (await stream.setup()).status === 0, { timeout: 5000, message: 'stream slot released' })
-      await waitFor(() => !streamFfmpegRunning(streamPortBase + 4000), { timeout: 5000, message: 'ffmpeg killed' })
+      await waitFor(() => !streamFfmpegRunning(streamPortBase + 4000), { timeout: 5000, message: 'ffmpeg stopped cleanly' })
       assert.doesNotMatch(hb.log.slice(logStart), /slow to respond|didn't respond at all/)
       hb.assertAlive()
     })

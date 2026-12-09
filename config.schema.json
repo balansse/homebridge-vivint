@@ -199,6 +199,14 @@
             { "title": "HD", "enum": ["hd"] }
           ]
         },
+        "snapshotCacheSecs": {
+          "title": "Camera snapshot cache duration (seconds)",
+          "description": "How long periodic Home app preview snapshots are reused before fetching a fresh frame (0 to 60 seconds; default 5, 0 disables caching). Reduces Vivint panel load when several Apple devices open the Home app at once. Event snapshots (such as doorbell rings) always fetch a fresh image.",
+          "type": "integer",
+          "default": 5,
+          "minimum": 0,
+          "maximum": 60
+        },
         "enableHksv": {
           "title": "Enable HomeKit Secure Video (experimental)",
           "description": "Adds HomeKit Secure Video recording support to cameras (requires Homebridge 1.4+, an Apple Home Hub, and an iCloud+ plan covering your camera count: 50 GB = 1, 200 GB = 5, 2 TB+ = unlimited). Off by default. After enabling and restarting Homebridge, open each camera in Apple Home -> Settings -> Recording Options and set When Home / When Away to 'Stream & Allow Recording' (if Recording Options does not appear on existing cameras, force-quit and reopen the Home app or restart your active Home Hub). Uses on-demand recording triggered by Vivint camera motion (no continuous prebuffer). Toggling this keeps existing camera accessories, rooms, and automations.",
