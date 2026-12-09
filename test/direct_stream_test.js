@@ -365,7 +365,7 @@ describe('Phase 4 Direct RTSP->SRTP Pipeline', function () {
 			assert.strictEqual(parseRtpPacket(outP[0].packet).sequenceNumber, 15)
 		})
 
-		it('unpacks STAP-A containing SPS, PPS, and small IDR cleanly', function () {
+		it('unpacks STAP-A containing SPS, PPS, and small IDR cleanly and tracks GOP/packet telemetry stats', function () {
 			const smallIdr = Buffer.from([0x65, 0x88, 0x84, 0x00, 0x10])
 			const lenBuf = (b) => { const l = Buffer.alloc(2); l.writeUInt16BE(b.length, 0); return l }
 			const stapA = Buffer.concat([
@@ -375,12 +375,23 @@ describe('Phase 4 Direct RTSP->SRTP Pipeline', function () {
 				lenBuf(smallIdr), smallIdr,
 			])
 			const rep = new H264RtpRepacketizer({ ssrc: 1, payloadType: 99, maxPacketSize: 1316 })
+			// Pre-IDR orphan P-frame (skipped) + STAP-A IDR at t=1000 + P-frame + second IDR 2000ms later (180000 ticks)
+			assert.deepStrictEqual(rep.pushRtp(buildRtpPacket({ payloadType: 96, marker: true, sequenceNumber: 0, timestamp: 500, ssrc: 2, payload: SAMPLE_P }), 96), [])
 			const out = rep.pushRtp(buildRtpPacket({ payloadType: 96, marker: true, sequenceNumber: 1, timestamp: 1000, ssrc: 2, payload: stapA }), 96)
 			assert.strictEqual(out.length, 3)
 			assert.strictEqual(parseRtpPacket(out[0].packet).payload[0] & 0x1f, NAL_TYPE_SPS)
 			assert.strictEqual(parseRtpPacket(out[1].packet).payload[0] & 0x1f, NAL_TYPE_PPS)
 			assert.strictEqual(parseRtpPacket(out[2].packet).payload[0] & 0x1f, NAL_TYPE_IDR)
 			assert.strictEqual(parseRtpPacket(out[2].packet).marker, true)
+			rep.pushRtp(buildRtpPacket({ payloadType: 96, marker: true, sequenceNumber: 2, timestamp: 4000, ssrc: 2, payload: SAMPLE_P }), 96)
+			rep.pushRtp(buildRtpPacket({ payloadType: 96, marker: true, sequenceNumber: 3, timestamp: 181000, ssrc: 2, payload: smallIdr }), 96)
+			const st = rep.getStats()
+			assert.strictEqual(st.skippedPreIdrNalus, 1)
+			assert.strictEqual(st.stapAUnpacked, 1)
+			assert.strictEqual(st.idrFrames, 2)
+			assert.strictEqual(st.nonIdrFrames, 1)
+			assert.strictEqual(st.avgGopMs, 2000)
+			assert.ok(st.maxInputRtpSize > 0 && st.maxOutputRtpSize <= 1316)
 		})
 	})
 
@@ -575,6 +586,12 @@ describe('Phase 4 Direct RTSP->SRTP Pipeline', function () {
 				assert.deepStrictEqual(cam.forceStopped, [])
 
 				const joined = logLines.join('\n')
+				assert.ok(joined.includes('[StreamMetrics] [direct] session=D1 sdp'), joined)
+				assert.ok(joined.includes('tracks=[video:96/H264/90000]'), joined)
+				assert.ok(joined.includes('[StreamMetrics] [direct] session=D1 firstFrameMs='), joined)
+				assert.ok(joined.includes('skippedPreIdr=1'), joined)
+				assert.ok(joined.includes('[StreamMetrics] [direct] session=D1 ended=stopped'), joined)
+				assert.ok(joined.includes('idrFrames=1 nonIdrFrames=1'), joined)
 				assert.ok(!joined.includes('p@ss') && !joined.includes('p%40ss'), 'credentials redacted')
 				assert.ok(!joined.includes(srtpKey.toString('base64')), 'SRTP key redacted')
 			} finally {
@@ -618,6 +635,7 @@ describe('Phase 4 Direct RTSP->SRTP Pipeline', function () {
 				const args = fs.readFileSync(argsFile, 'utf8').trim().split('\n')
 				assert.strictEqual(args[args.indexOf('-codec:v') + 1], 'copy')
 				assert.ok(logLines.some((l) => /Unsupported video codec.*H265.*falling back to FFmpeg copy mode/.test(l)), logLines.join('\n'))
+				assert.ok(logLines.some((l) => l.includes('[StreamMetrics] [direct->copy] session=FB1 firstFrameMs=') && l.includes('directFail=')), logLines.join('\n'))
 				cam.destroy()
 			} finally {
 				await server.close()

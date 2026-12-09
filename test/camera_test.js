@@ -1019,18 +1019,18 @@ describe('Camera', function () {
       cam.destroy()
     })
 
-    it('logs showCameraConfig without the -re live-RTSP anti-pattern', function () {
+    it('logs redacted stream summary by default and dumps full external RTSP URLs only when showCameraConfig is true', function () {
       const AccessoryInformation = class {}
       const infoService = {
         getCharacteristic: () => ({ value: 'Vivint' }),
       }
-      const accessory = {
+      const makeAccessory = () => ({
         context: { id: 50, name: 'Porch Cam' },
         getService: (svc) => (svc === AccessoryInformation ? infoService : null),
         getServiceById: () => null,
         addService: (s) => s,
         removeService: () => {},
-      }
+      })
       const homebridge = {
         hap: {
           uuid: { generate: (s) => s },
@@ -1043,19 +1043,148 @@ describe('Camera', function () {
           AudioStreamingSamplerate: { KHZ_16: 0 },
         },
       }
-      const cam = new Camera(
-        accessory,
-        { Id: 50, Name: 'Porch Cam', Type: 'camera_device', CameraInternalURL: ['rtsp://10.0.0.5:8554/Video-50'] },
-        { disableCameras: true, showCameraConfig: true },
-        log,
-        homebridge,
-        { panelLogin: { Name: 'panel', Password: 'pw' } }
-      )
+      const camData = {
+        Id: 50,
+        Name: 'Porch Cam',
+        Type: 'camera_device',
+        ActualType: 'vivint_odc400_camera_device',
+        HighDefinitionResolution: '1280x720',
+        StandardDefinitionResolution: '720x400',
+        CameraInternalURL: ['rtsp://10.0.0.5:8554/Video-50'],
+        CameraExternalTLSURL: ['rtsp://v.vivintsky.com:443/10P0P0P5/8554/Video-50'],
+        CameraExternalTLSURLStandard: ['rtsp://v.vivintsky.com:443/10P0P0P5/8554/Video-50_SD'],
+        CameraExternalURL: ['rtsp://livevid.vivint.com:443/10P0P0P5/8554/Video-50'],
+        CameraDirectAvailable: true,
+        CameraIPAddress: '192.168.7.191',
+        CameraIPPort: 554,
+        CameraDirectStreamPath: 'stream2,audio=opus',
+        Username: 'camuser',
+        Password: 'SecretCamPassword99',
+      }
+      const api = { panelLogin: { Name: 'paneluser', Password: 'SecretPanelPassword88' } }
+
+      // 1. Default (showCameraConfig off): redacted summary only, zero credentials
+      const camDefault = new Camera(makeAccessory(), camData, { disableCameras: true }, log, homebridge, api)
+      const defaultJoined = logLines.join('\n')
+      assert.ok(defaultJoined.includes('Camera [Porch Cam] streams:'), defaultJoined)
+      assert.ok(defaultJoined.includes('panel=rtsp://***@10.0.0.5:8554/Video-50'), defaultJoined)
+      assert.ok(defaultJoined.includes('external=rtsps://***@v.vivintsky.com:443/10P0P0P5/8554/Video-50'), defaultJoined)
+      assert.ok(defaultJoined.includes('directLan=rtsp://***@192.168.7.191:554/stream2,audio=opus'), defaultJoined)
+      assert.ok(!defaultJoined.includes('SecretPanelPassword88'), 'must never leak panel password when showCameraConfig is off')
+      assert.ok(!defaultJoined.includes('SecretCamPassword99'), 'must never leak camera password when showCameraConfig is off')
+      assert.ok(!defaultJoined.includes('external RTSP URL (HD):'), 'must not dump unredacted external URL when showCameraConfig is off')
+      camDefault.destroy()
+
+      // 2. Explicit opt-in (showCameraConfig: true): dumps config without -re + full external URLs + warning
+      logLines.length = 0
+      const camOptIn = new Camera(makeAccessory(), camData, { disableCameras: true, showCameraConfig: true }, log, homebridge, api)
       const cfgLine = logLines.find((l) => l.includes('Camera [Porch Cam] configuration:'))
       assert.ok(cfgLine, 'logged camera config')
-      assert.ok(cfgLine.includes('-rtsp_transport tcp -i rtsp://panel:pw@10.0.0.5:8554/Video-50'), cfgLine)
+      assert.ok(cfgLine.includes('-rtsp_transport tcp -i rtsp://paneluser:SecretPanelPassword88@10.0.0.5:8554/Video-50'), cfgLine)
       assert.ok(!cfgLine.includes(' -re '), 'must not include -re on live RTSP stream')
-      cam.destroy()
+      assert.ok(logLines.some((l) => l.includes('Camera [Porch Cam] external RTSP URL (HD): rtsps://paneluser:SecretPanelPassword88@v.vivintsky.com:443/10P0P0P5/8554/Video-50')), logLines.join('\n'))
+      assert.ok(logLines.some((l) => l.includes('Camera [Porch Cam] external RTSP URL (SD): rtsps://paneluser:SecretPanelPassword88@v.vivintsky.com:443/10P0P0P5/8554/Video-50_SD')), logLines.join('\n'))
+      assert.ok(logLines.some((l) => l.includes('Camera [Porch Cam] external RTSP URL (non-TLS HD): rtsp://paneluser:SecretPanelPassword88@livevid.vivint.com:443/10P0P0P5/8554/Video-50')), logLines.join('\n'))
+      assert.ok(logLines.some((l) => l.includes('showCameraConfig is enabled') && l.includes('credentials')), logLines.join('\n'))
+      camOptIn.destroy()
+    })
+
+    it('logs redacted [StreamMetrics] for FFmpeg copy live streams and snapshots', async function () {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hbv-metrics-'))
+      try {
+        const fakeFfmpeg = path.join(tmp, 'metrics-ffmpeg.sh')
+        fs.writeFileSync(
+          fakeFfmpeg,
+          '#!/bin/sh\n' +
+          'cat >&2 <<\'EOF\'\n' +
+          'Input #0, rtsp, from \'rtsp://paneluser:SecretPass99@10.0.0.5:8554/Video-50\':\n' +
+          '  Metadata:\n' +
+          '    title           : LIVE555 Streaming Media v2022.12.01\n' +
+          '  Stream #0:0: Video: h264 (Main), yuvj420p(pc, bt709), 512x512, 20 fps, 90k tbn\n' +
+          '  Stream #0:1: Audio: opus, 48000 Hz, stereo, fltp\n' +
+          '[libfdk_aac] Queue input is backward in time\n' +
+          '[aost#1:0] Non-monotonic DTS; previous: 100, current: 90\n' +
+          'EOF\n' +
+          'printf "frame=1\\nprogress=continue\\nframe=12\\nprogress=continue\\n"\n' +
+          'exec sleep 30\n',
+          { mode: 0o755 }
+        )
+        const fakeSnap = path.join(tmp, 'metrics-snap.sh')
+        fs.writeFileSync(fakeSnap, '#!/bin/sh\nprintf "\\377\\330\\377\\331"\n', { mode: 0o755 })
+
+        const cam = Object.create(Camera.prototype)
+        Object.assign(cam, {
+          log,
+          config: { videoProcessing: 'copy', snapshotCacheSecs: 0 },
+          data: {
+            Name: 'Doorbell',
+            CameraInternalURL: ['rtsp://10.0.0.5:8554/Video-50'],
+            CameraInternalAudioURL: ['rtsp://10.0.0.5:8554/Audio-50'],
+          },
+          vivintApi: { panelLogin: { Name: 'paneluser', Password: 'SecretPass99' } },
+          ffmpegPath: fakeFfmpeg,
+          hap: { StreamRequestTypes: { START: 'start', STOP: 'stop', RECONFIGURE: 'reconfigure' } },
+          pendingSessions: {
+            M1: {
+              address: '127.0.0.1',
+              prepareMs: 4,
+              preparedAt: Date.now() - 10,
+              videoPort: 50000,
+              returnVideoPort: 50002,
+              videoSSRC: 111,
+              videoSRTP: Buffer.alloc(30, 1),
+              audioPort: 50004,
+              returnAudioPort: 50006,
+              audioSSRC: 222,
+              audioSRTP: Buffer.alloc(30, 2),
+            },
+          },
+          ongoingSessions: {},
+          controller: { forceStopStreamingSession: () => {} },
+        })
+
+        const startErr = await new Promise((resolve) => cam.handleStreamRequest({
+          sessionID: 'M1',
+          type: 'start',
+          video: { width: 512, height: 512, fps: 20, pt: 99, mtu: 1316 },
+          audio: { pt: 110, sample_rate: 16, max_bit_rate: 24, channel: 1 },
+        }, resolve))
+        assert.ifError(startErr)
+
+        for (let i = 0; i < 60 && !(cam.ongoingSessions.M1 && cam.ongoingSessions.M1.started); i++) {
+          await new Promise((r) => setTimeout(r, 25))
+        }
+        assert.strictEqual(cam.ongoingSessions.M1.started, true)
+
+        await new Promise((resolve) => cam.handleStreamRequest({ sessionID: 'M1', type: 'stop' }, resolve))
+        for (let i = 0; i < 40 && !logLines.some((l) => l.includes('[StreamMetrics] [copy] session=M1 ended=stopped')); i++) {
+          await new Promise((r) => setTimeout(r, 25))
+        }
+
+        // Snapshot metrics too
+        cam.ffmpegPath = fakeSnap
+        const img = await cam.takeSnapshot({ width: 640, height: 360 })
+        assert.strictEqual(img.length, 4)
+
+        const joined = logLines.join('\n')
+        const firstLine = logLines.find((l) => l.includes('[StreamMetrics] [copy] session=M1 firstFrameMs='))
+        const endLine = logLines.find((l) => l.includes('[StreamMetrics] [copy] session=M1 ended=stopped'))
+        const snapLine = logLines.find((l) => l.includes('[StreamMetrics] [snapshot] durationMs='))
+
+        assert.ok(firstLine, joined)
+        assert.ok(firstLine.includes('server="LIVE555 Streaming Media v2022.12.01"'), firstLine)
+        assert.ok(firstLine.includes('video="h264 (Main), yuvj420p(pc, bt709), 512x512, 20 fps, 90k tbn"'), firstLine)
+        assert.ok(firstLine.includes('audioTrack="opus, 48000 Hz, stereo, fltp"'), firstLine)
+        assert.ok(firstLine.includes('url=rtsp://***@10.0.0.5:8554/Video-50'), firstLine)
+        assert.ok(endLine, joined)
+        assert.ok(endLine.includes('frames=12'), endLine)
+        assert.ok(endLine.includes('dtsWarnings=1 backwardWarnings=1'), endLine)
+        assert.ok(snapLine && snapLine.includes('bytes=4') && snapLine.includes('dims=640x360'), snapLine)
+        assert.ok(!joined.includes('SecretPass99'), 'metrics must never leak panel password')
+        cam.destroy()
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true })
+      }
     })
   })
 })
