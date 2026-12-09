@@ -5,13 +5,17 @@
 
 const assert = require('assert')
 const cp = require('child_process')
+const crypto = require('crypto')
 const dgram = require('dgram')
 const fs = require('fs')
+const net = require('net')
 const os = require('os')
 const path = require('path')
 const Camera = require('../lib/accessories/camera.js')
 const { buildRecordingArgs } = require('../lib/camera_recording.js')
 const { Mp4BoxParser, Fmp4SegmentAssembler } = require('../lib/fmp4_parser.js')
+const { DirectVideoStream } = require('../lib/direct_stream.js')
+const { buildRtpPacket, packetizeNalu, splitAnnexBIfPresent, NAL_TYPE_SPS, NAL_TYPE_PPS, NAL_TYPE_IDR } = require('../lib/h264_rtp.js')
 
 // FFMPEG_PATH: set by test/integration/run.js to the ffmpeg installed with the packed plugin (CI's unit job installs
 // with --ignore-scripts, so ffmpeg-for-homebridge's binary is only downloaded in the integration setup).
@@ -245,6 +249,156 @@ const available = ffmpegPath && fs.existsSync(ffmpegPath)
       assert.strictEqual(res.code, 0, `ffmpeg exit ${res.code}\n${res.stderr.slice(-1500)}`)
       assert.ok(res.segments.length >= 3)
       assert.strictEqual(countMoovTracks(res.segments[0].data), 1, 'falls back to video-only cleanly')
+    })
+  })
+
+  describe('Phase 4 Direct RTSP->SRTP interoperability with bundled FFmpeg 8 SRTP/H.264 decoder', function () {
+    it('streams real H.264 NALUs through DirectVideoStream and FFmpeg 8 independently decrypts SRTP and decodes valid JPEG frames', async function () {
+      // 1. Extract real Annex-B H.264 NALUs (SPS, PPS, IDR, P-frames) from our generated 640x360 video
+      const annexB = cp.execFileSync(ffmpegPath, [
+        '-hide_banner', '-loglevel', 'error', '-i', videoOnlyFile,
+        '-c:v', 'copy', '-bsf:v', 'h264_mp4toannexb', '-f', 'h264', 'pipe:1',
+      ])
+      const allNalus = splitAnnexBIfPresent(annexB).filter((n) => n.length > 0)
+      const sps = allNalus.find((n) => (n[0] & 0x1f) === NAL_TYPE_SPS)
+      const pps = allNalus.find((n) => (n[0] & 0x1f) === NAL_TYPE_PPS)
+      const videoNalus = allNalus.filter((n) => {
+        const t = n[0] & 0x1f
+        return t === NAL_TYPE_IDR || t === 1
+      }).slice(0, 20)
+      assert.ok(sps && pps && videoNalus.length >= 10, 'extracted real SPS, PPS, and video slices')
+
+      // 2. Serve those real H.264 NALUs over a local RTSP-over-TCP server (out-of-band SDP sprop-parameter-sets only!)
+      let playTimer = null
+      const rtspServer = net.createServer((sock) => {
+        let buf = ''
+        sock.on('data', (chunk) => {
+          buf += chunk.toString('utf8')
+          let idx
+          while ((idx = buf.indexOf('\r\n\r\n')) !== -1) {
+            const raw = buf.slice(0, idx)
+            buf = buf.slice(idx + 4)
+            const lines = raw.split('\r\n')
+            const [method, uri] = lines[0].split(' ')
+            const cseq = (lines.find((l) => /^CSeq:/i.test(l)) || 'CSeq: 1').split(':')[1].trim()
+            if (method === 'DESCRIBE') {
+              const sdp = [
+                'v=0', 'o=- 0 0 IN IP4 127.0.0.1', 's=RealH264', 't=0 0',
+                'm=video 0 RTP/AVP 96', 'a=rtpmap:96 H264/90000',
+                `a=fmtp:96 packetization-mode=1; sprop-parameter-sets=${sps.toString('base64')},${pps.toString('base64')}`,
+                'a=control:trackID=0',
+              ].join('\r\n') + '\r\n'
+              sock.write(`RTSP/1.0 200 OK\r\nCSeq: ${cseq}\r\nContent-Type: application/sdp\r\nContent-Base: ${uri}/\r\nContent-Length: ${Buffer.byteLength(sdp)}\r\n\r\n${sdp}`)
+            } else if (method === 'SETUP') {
+              sock.write(`RTSP/1.0 200 OK\r\nCSeq: ${cseq}\r\nSession: S99\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n`)
+            } else if (method === 'PLAY') {
+              sock.write(`RTSP/1.0 200 OK\r\nCSeq: ${cseq}\r\nSession: S99\r\n\r\n`)
+              // Loop sending real H.264 NALUs at ~25ms intervals so FFmpeg receiver captures frames cleanly
+              let seq = 1
+              let frameIdx = 0
+              playTimer = setInterval(() => {
+                if (sock.destroyed) { clearInterval(playTimer); return }
+                const nalu = videoNalus[frameIdx % videoNalus.length]
+                const ts = (frameIdx * 6000) >>> 0
+                frameIdx++
+                const frags = packetizeNalu(nalu, 1400)
+                frags.forEach((payload, i) => {
+                  const rtp = buildRtpPacket({
+                    payloadType: 96,
+                    marker: i === frags.length - 1,
+                    sequenceNumber: seq++ & 0xffff,
+                    timestamp: ts,
+                    ssrc: 42,
+                    payload,
+                  })
+                  const frame = Buffer.allocUnsafe(4 + rtp.length)
+                  frame[0] = 0x24
+                  frame[1] = 0
+                  frame.writeUInt16BE(rtp.length, 2)
+                  rtp.copy(frame, 4)
+                  sock.write(frame)
+                })
+              }, 25)
+            } else if (method === 'TEARDOWN') {
+              clearInterval(playTimer)
+              sock.write(`RTSP/1.0 200 OK\r\nCSeq: ${cseq}\r\nSession: S99\r\n\r\n`)
+            }
+          }
+        })
+      })
+      await new Promise((r) => rtspServer.listen(0, '127.0.0.1', r))
+      const rtspPort = rtspServer.address().port
+
+      // 3. Start REAL FFmpeg 8.0 as an independent SRTP + H.264 receiver writing a decoded JPEG to stdout!
+      const recvPort = await freeUdpPort()
+      const returnVideoPort = await freeUdpPort()
+      const srtpKey = crypto.randomBytes(30)
+      const sdpFile = path.join(tmp, 'srtp-recv.sdp')
+      // Intentionally omit sprop-parameter-sets from receiver SDP to prove DirectVideoStream injects inline SPS+PPS!
+      fs.writeFileSync(sdpFile, [
+        'v=0',
+        'o=- 0 0 IN IP4 127.0.0.1',
+        's=DirectSrtpVerify',
+        'c=IN IP4 127.0.0.1',
+        't=0 0',
+        `m=video ${recvPort} RTP/SAVP 99`,
+        'a=rtpmap:99 H264/90000',
+        'a=fmtp:99 packetization-mode=1',
+        `a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:${srtpKey.toString('base64')}`,
+      ].join('\r\n') + '\r\n')
+
+      const recvProc = cp.spawn(ffmpegPath, [
+        '-hide_banner', '-loglevel', 'warning',
+        '-protocol_whitelist', 'file,rtp,srtp,udp,crypto',
+        '-i', sdpFile,
+        '-frames:v', '1',
+        '-vcodec', 'mjpeg',
+        '-f', 'image2pipe',
+        '-',
+      ])
+      const jpegChunks = []
+      let recvStderr = ''
+      recvProc.stdout.on('data', (d) => jpegChunks.push(d))
+      recvProc.stderr.on('data', (d) => { recvStderr += d })
+
+      const recvDone = new Promise((resolve) => {
+        const t = setTimeout(() => { recvProc.kill('SIGKILL'); resolve('timeout') }, 10000)
+        recvProc.on('close', (code) => { clearTimeout(t); resolve(code) })
+      })
+
+      // Give FFmpeg receiver a brief moment to bind its UDP port
+      await new Promise((r) => setTimeout(r, 150))
+
+      const noopLog = Object.assign(() => {}, { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} })
+      const direct = new DirectVideoStream({
+        cameraName: 'InteropCam',
+        sessionId: 'INT1',
+        rtspUrl: `rtsp://127.0.0.1:${rtspPort}/live`,
+        request: { video: { width: 640, height: 360, fps: 15, pt: 99, mtu: 1200, rtcp_interval: 0.5 } },
+        session: {
+          address: '127.0.0.1',
+          videoPort: recvPort,
+          returnVideoPort,
+          videoSSRC: 0x13579bdf,
+          videoSRTP: srtpKey,
+        },
+        log: noopLog,
+        withAudio: false,
+      })
+      try {
+        await direct.start()
+        const exitCode = await recvDone
+        const jpeg = Buffer.concat(jpegChunks)
+        assert.strictEqual(exitCode, 0, `FFmpeg SRTP receiver exit=${exitCode}\n${recvStderr}`)
+        assert.ok(jpeg.length > 1000, `expected valid decoded JPEG from SRTP stream, got ${jpeg.length} bytes`)
+        assert.strictEqual(jpeg.subarray(0, 2).toString('hex'), 'ffd8', 'valid JPEG SOI')
+        assert.strictEqual(jpeg.subarray(-2).toString('hex'), 'ffd9', 'valid JPEG EOI')
+        assert.ok(!/HMAC|authentication|decrypt/i.test(recvStderr), `SRTP crypto warnings: ${recvStderr}`)
+      } finally {
+        clearInterval(playTimer)
+        direct.forceKill()
+        await new Promise((r) => rtspServer.close(() => r()))
+      }
     })
   })
 })

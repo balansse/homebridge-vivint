@@ -171,11 +171,12 @@
         },
         "videoProcessing": {
           "title": "Camera live view video",
-          "description": "'Pass through' sends the camera's video to HomeKit unchanged (the 1.10 behaviour; light on CPU). 'Transcode' re-encodes it at the size HomeKit asks for (1.11 - 1.12 behaviour; CPU-heavy, may be needed for viewing away from home / over cellular).",
+          "description": "'Pass through' (default) sends the camera's H.264 video to HomeKit via FFmpeg unchanged (light on CPU). 'Direct RTSP->SRTP (experimental)' bypasses FFmpeg for video entirely—forwarding H.264 RTP packets straight into HomeKit SRTP in Node.js for the fastest startup, with decoupled audio and automatic fallback to FFmpeg pass-through if a camera uses an unsupported codec or RTSP dialect. 'Transcode' re-encodes with libx264 at the size HomeKit asks for (CPU-heavy, may be needed away from home / over cellular).",
           "type": "string",
           "default": "copy",
           "oneOf": [
-            { "title": "Pass through (default)", "enum": ["copy"] },
+            { "title": "Pass through via FFmpeg (default)", "enum": ["copy"] },
+            { "title": "Direct RTSP->SRTP (experimental, zero-FFmpeg video)", "enum": ["direct"] },
             { "title": "Transcode (libx264)", "enum": ["transcode"] }
           ]
         },

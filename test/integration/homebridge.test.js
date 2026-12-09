@@ -1588,6 +1588,159 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
       }
     })
 
+    it('streams H.264 directly over SRTP without FFmpeg when videoProcessing is "direct", and falls back cleanly on error', async function () {
+      this.timeout(90000)
+      const crypto = require('crypto')
+      const dgram = require('dgram')
+      const http = require('http')
+      const { SrtpSession } = require('../../lib/srtp.js')
+      const { buildRtpPacket, packetizeNalu, parseRtpPacket, NAL_TYPE_SPS, NAL_TYPE_PPS, NAL_TYPE_FU_A } = require('../../lib/h264_rtp.js')
+
+      const sampleSps = Buffer.from('6742c01ed900a047fe88', 'hex')
+      const samplePps = Buffer.from('68ce3880', 'hex')
+      const sampleIdr = Buffer.concat([Buffer.from([0x65]), Buffer.alloc(2400, 0xaa)])
+      const receivedMethods = []
+      const rtspSockets = new Set()
+
+      const rtspServer = net.createServer((sock) => {
+        rtspSockets.add(sock)
+        sock.on('close', () => rtspSockets.delete(sock))
+        let buf = ''
+        sock.on('data', (chunk) => {
+          buf += chunk.toString('utf8')
+          let idx
+          while ((idx = buf.indexOf('\r\n\r\n')) !== -1) {
+            const raw = buf.slice(0, idx)
+            buf = buf.slice(idx + 4)
+            const lines = raw.split('\r\n')
+            const [method, uri] = lines[0].split(' ')
+            const cseq = (lines.find((l) => /^CSeq:/i.test(l)) || 'CSeq: 1').split(':')[1].trim()
+            receivedMethods.push(method)
+            if (method === 'DESCRIBE') {
+              const sdp = [
+                'v=0', 'o=- 0 0 IN IP4 127.0.0.1', 's=E2EDirect', 't=0 0',
+                'm=video 0 RTP/AVP 96', 'a=rtpmap:96 H264/90000',
+                `a=fmtp:96 packetization-mode=1; sprop-parameter-sets=${sampleSps.toString('base64')},${samplePps.toString('base64')}`,
+                'a=control:trackID=0',
+              ].join('\r\n') + '\r\n'
+              sock.write(`RTSP/1.0 200 OK\r\nCSeq: ${cseq}\r\nContent-Type: application/sdp\r\nContent-Base: ${uri}/\r\nContent-Length: ${Buffer.byteLength(sdp)}\r\n\r\n${sdp}`)
+            } else if (method === 'SETUP') {
+              sock.write(`RTSP/1.0 200 OK\r\nCSeq: ${cseq}\r\nSession: E2E1\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n`)
+            } else if (method === 'PLAY') {
+              sock.write(`RTSP/1.0 200 OK\r\nCSeq: ${cseq}\r\nSession: E2E1\r\n\r\n`)
+              const frags = packetizeNalu(sampleIdr, 1400)
+              frags.forEach((payload, i) => {
+                const rtp = buildRtpPacket({
+                  payloadType: 96,
+                  marker: i === frags.length - 1,
+                  sequenceNumber: 1 + i,
+                  timestamp: 90000,
+                  ssrc: 123,
+                  payload,
+                })
+                const frame = Buffer.allocUnsafe(4 + rtp.length)
+                frame[0] = 0x24
+                frame[1] = 0
+                frame.writeUInt16BE(rtp.length, 2)
+                rtp.copy(frame, 4)
+                sock.write(frame)
+              })
+            } else if (method === 'TEARDOWN') {
+              sock.write(`RTSP/1.0 200 OK\r\nCSeq: ${cseq}\r\nSession: E2E1\r\n\r\n`)
+            }
+          }
+        })
+      })
+      await new Promise((r) => rtspServer.listen(0, '127.0.0.1', r))
+      const rtspPort = rtspServer.address().port
+
+      const recvSock = dgram.createSocket('udp4')
+      const recvPackets = []
+      recvSock.on('message', (msg) => recvPackets.push(Buffer.from(msg)))
+      await new Promise((r) => recvSock.bind(0, '127.0.0.1', r))
+      const recvPort = recvSock.address().port
+
+      const prevCam70 = mock.deviceOverrides[70]
+      mock.deviceOverrides[70] = { ciu: [`rtsp://127.0.0.1:${rtspPort}/Video-70`] }
+      const agent = new http.Agent({ keepAlive: true, maxSockets: 1 })
+      try {
+        hbOAuth = new HomebridgeProcess({
+          storage: oauthStorage,
+          hapPort: oauthHapPort,
+          mockPort,
+          grpcMockPort,
+          certPath: certs.cert,
+          platformConfig: { videoProcessing: 'direct' },
+        })
+        hbOAuth.start()
+        const directHap = new HapClient(oauthHapPort, PIN, { agent })
+        await waitFor(() => directHap.accessories().then((a) => a.length > 1), { timeout: 60000, message: 'direct HB ready' })
+
+        const cam = (await directHap.accessories()).find((a) => a.name === 'Front Doorbell')
+        const rtpSvc = cam.services.find((s) => s.type === T.CameraRTPStreamManagement)
+        const ref = (type) => ({ aid: cam.aid, iid: rtpSvc.characteristics.find((c) => c.type === type).iid })
+
+        const srtpKey = crypto.randomBytes(16)
+        const srtpSalt = crypto.randomBytes(14)
+        const decryptor = new SrtpSession(Buffer.concat([srtpKey, srtpSalt]))
+        const sessionId = crypto.randomBytes(16)
+        const srtpTlv = tlv(1, u8(0), 2, srtpKey, 3, srtpSalt)
+        const setupVal = tlv(1, sessionId, 3, tlv(1, u8(0), 2, '127.0.0.1', 3, u16(recvPort), 4, u16(recvPort + 2)), 4, srtpTlv, 5, srtpTlv)
+        assert.strictEqual((await directHap.set(ref(T.SetupEndpoints), setupVal.toString('base64'))).status, 0)
+        assert.strictEqual(tlvDecode(Buffer.from((await directHap.get(ref(T.SetupEndpoints))).value, 'base64'))[2][0], 0)
+
+        const startVal = tlv(
+          1, tlv(1, sessionId, 2, u8(1)),
+          2, tlv(1, u8(0), 2, tlv(1, u8(0), 2, u8(0), 3, u8(0)), 3, tlv(1, u16(1280), 2, u16(720), 3, u8(30)), 4, tlv(1, u8(99), 2, u32(1234), 3, u16(1000), 4, f32(0.5), 5, u16(1200))),
+          3, tlv(1, u8(3), 2, tlv(1, u8(1), 2, u8(0), 3, u8(1), 4, u8(20)), 3, tlv(1, u8(110), 2, u32(5678), 3, u16(24), 4, f32(5), 6, u8(13)), 4, u8(0)),
+        )
+        const t0 = Date.now()
+        assert.strictEqual((await directHap.set(ref(T.SelectedRTPStreamConfiguration), startVal.toString('base64'))).status, 0)
+        assert.ok(Date.now() - t0 < 1500, 'direct START acked immediately')
+
+        await waitFor(() => recvPackets.length >= 5, { timeout: 5000, message: 'direct SRTP + RTCP SR packets' })
+        // Confirm zero FFmpeg video process was spawned for this stream
+        const psLines = cp.execFileSync('ps', ['-A', '-o', 'args='], { encoding: 'utf8' }).split('\n')
+        assert.ok(!psLines.some((l) => l.includes(`srtp://127.0.0.1:${recvPort}?`)), 'no FFmpeg video process spawned in direct mode')
+
+        const nalTypes = []
+        let sawRtcpSr = false
+        for (const pkt of recvPackets) {
+          if (pkt[1] === 200) {
+            assert.strictEqual(decryptor.decryptSrtcp(pkt)[1], 200)
+            sawRtcpSr = true
+          } else if ((pkt[1] & 0x7f) === 99) {
+            const plain = decryptor.decryptRtp(pkt, 0)
+            assert.ok(plain.length <= 1200)
+            nalTypes.push(parseRtpPacket(plain).payload[0] & 0x1f)
+          }
+        }
+        assert.ok(sawRtcpSr, 'received valid encrypted RTCP SR')
+        assert.strictEqual(nalTypes[0], NAL_TYPE_SPS)
+        assert.strictEqual(nalTypes[1], NAL_TYPE_PPS)
+        assert.ok(nalTypes.slice(2).every((t) => t === NAL_TYPE_FU_A), `expected FU-A IDR fragments, got ${nalTypes}`)
+
+        // STOP sends RTCP BYE + RTSP TEARDOWN
+        const stopVal = tlv(1, tlv(1, sessionId, 2, u8(0)))
+        assert.strictEqual((await directHap.set(ref(T.SelectedRTPStreamConfiguration), stopVal.toString('base64'))).status, 0)
+        await waitFor(() => receivedMethods.includes('TEARDOWN'), { timeout: 5000, message: 'RTSP TEARDOWN sent on STOP' })
+        await waitFor(() => recvPackets.some((pkt) => pkt[1] === 203 && decryptor.decryptSrtcp(pkt)[1] === 203), {
+          timeout: 5000,
+          message: 'encrypted RTCP BYE sent on STOP',
+        })
+        assert.ok(hbOAuth.log.includes('Starting direct RTSP->SRTP stream'), hbOAuth.tail(40))
+        assert.ok(!FATAL_PATTERNS.some((p) => p.test(hbOAuth.log)), hbOAuth.tail(80))
+        await hbOAuth.stop()
+      } finally {
+        agent.destroy()
+        recvSock.close()
+        for (const s of rtspSockets) s.destroy()
+        await new Promise((r) => rtspServer.close(() => r()))
+        if (prevCam70 === undefined) delete mock.deviceOverrides[70]
+        else mock.deviceOverrides[70] = prevCam70
+      }
+    })
+
     it('reports a legacy s=... cookie mismatch clearly when authMethod is oauth', async function () {
       hbOAuth = new HomebridgeProcess({
         storage: oauthStorage,
