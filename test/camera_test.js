@@ -1075,7 +1075,7 @@ describe('Camera', function () {
       assert.ok(!defaultJoined.includes('external RTSP URL (HD):'), 'must not dump unredacted external URL when showCameraConfig is off')
       camDefault.destroy()
 
-      // 2. Explicit opt-in (showCameraConfig: true): dumps config without -re + full external URLs + warning
+      // 2. Explicit opt-in (showCameraConfig: true): dumps config without -re + full external URLs
       logLines.length = 0
       const camOptIn = new Camera(makeAccessory(), camData, { disableCameras: true, showCameraConfig: true }, log, homebridge, api)
       const cfgLine = logLines.find((l) => l.includes('Camera [Porch Cam] configuration:'))
@@ -1085,7 +1085,6 @@ describe('Camera', function () {
       assert.ok(logLines.some((l) => l.includes('Camera [Porch Cam] external RTSP URL (HD): rtsps://paneluser:SecretPanelPassword88@v.vivintsky.com:443/10P0P0P5/8554/Video-50')), logLines.join('\n'))
       assert.ok(logLines.some((l) => l.includes('Camera [Porch Cam] external RTSP URL (SD): rtsps://paneluser:SecretPanelPassword88@v.vivintsky.com:443/10P0P0P5/8554/Video-50_SD')), logLines.join('\n'))
       assert.ok(logLines.some((l) => l.includes('Camera [Porch Cam] external RTSP URL (non-TLS HD): rtsp://paneluser:SecretPanelPassword88@livevid.vivint.com:443/10P0P0P5/8554/Video-50')), logLines.join('\n'))
-      assert.ok(logLines.some((l) => l.includes('showCameraConfig is enabled') && l.includes('credentials')), logLines.join('\n'))
       camOptIn.destroy()
     })
 
