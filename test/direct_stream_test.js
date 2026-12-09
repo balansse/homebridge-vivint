@@ -56,6 +56,7 @@ async function startMockRtspServer({
 	onPlay = null,
 } = {}) {
 	const receivedMethods = []
+	const receivedRequests = []
 	const nonce = 'testnonce123456'
 	const realm = 'VivintPanel'
 	const sockets = new Set()
@@ -134,6 +135,7 @@ async function startMockRtspServer({
 				}
 				const cseq = headers.cseq || '1'
 				receivedMethods.push(method)
+				receivedRequests.push({ method, uri })
 
 				if (!checkAuth(method, uri, headers.authorization)) {
 					const challenge = auth === 'basic'
@@ -201,6 +203,7 @@ async function startMockRtspServer({
 	return {
 		port,
 		receivedMethods,
+		receivedRequests,
 		close: () => new Promise((resolve) => {
 			for (const s of sockets) s.destroy()
 			server.close(() => resolve())
@@ -412,13 +415,22 @@ describe('Phase 4 Direct RTSP->SRTP Pipeline', function () {
 				await client.teardown()
 				assert.ok(server.receivedMethods.includes('TEARDOWN'), `methods: ${server.receivedMethods}`)
 				assert.strictEqual(server.receivedMethods.filter((m) => m === 'DESCRIBE').length, 2, 'initial 401 + Digest retry')
+				const expectedBase = `rtsp://127.0.0.1:${server.port}/Video-50/`
+				assert.strictEqual(track.sessionControlUrl, expectedBase)
+				const playReq = server.receivedRequests.find((r) => r.method === 'PLAY')
+				const teardownReq = server.receivedRequests.find((r) => r.method === 'TEARDOWN')
+				assert.strictEqual(playReq.uri, expectedBase, 'PLAY uses resolved Content-Base session control URL')
+				assert.strictEqual(teardownReq.uri, expectedBase, 'TEARDOWN uses resolved Content-Base session control URL')
 			} finally {
 				await server.close()
 			}
 		})
 
-		it('streams over TLS (rtsps://) with Basic auth', async function () {
+		it('streams over TLS (rtsps://) with Basic auth without DEP0123 IP-SNI warning', async function () {
 			const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hbv-rtsps-'))
+			const warnings = []
+			const onWarning = (w) => warnings.push(w)
+			process.on('warning', onWarning)
 			try {
 				const keyPath = path.join(tmp, 'k.pem')
 				const certPath = path.join(tmp, 'c.pem')
@@ -439,10 +451,16 @@ describe('Phase 4 Direct RTSP->SRTP Pipeline', function () {
 					for (let i = 0; i < 40 && received.length < 5; i++) await new Promise((r) => setTimeout(r, 20))
 					assert.strictEqual(received.length, 5)
 					await client.teardown()
+					assert.strictEqual(
+						warnings.filter((w) => w && w.code === 'DEP0123').length,
+						0,
+						'must not pass IP literal as TLS SNI servername'
+					)
 				} finally {
 					await server.close()
 				}
 			} finally {
+				process.removeListener('warning', onWarning)
 				fs.rmSync(tmp, { recursive: true, force: true })
 			}
 		})
