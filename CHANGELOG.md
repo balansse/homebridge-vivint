@@ -1,4 +1,4 @@
-## Unreleased
+## 2.0.0-beta.4 (2026-12-14)
 ### Changes
 - Added GitHub Sponsors (`https://github.com/sponsors/balansse`) to `package.json` `funding` (for Homebridge UI's Donate modal and `npm fund`), aligned `.github/FUNDING.yml` and README sponsorship badges/links, added full Apache 2.0 `LICENSE` text with matching `package.json` `"license": "Apache-2.0"`, added `SECURITY.md` and `.github/ISSUE_TEMPLATE/config.yml`, and updated the README header with a dark-mode-compatible vector logo and updated Node.js/config documentation.
 - Doorbell cameras are now detected automatically from Vivint's `CapabilityCategory` (`CapabilityCategoryType.Doorbell`) and doorbell model types (`vivint_dbc*` / `vivotek_db*`), in addition to camera names containing "doorbell" and `doorbellCameraIds` (#12, #32). Existing cameras are updated in place without re-creating the accessory.
