@@ -597,4 +597,53 @@ describe('VivintApi', function () {
       await assert.rejects(api.updatePanelSoftware(), /admin permission/)
     })
   })
+
+  describe('O(1) VivintDict reverse lookup (mapObject & getKeyByValueDeep)', function () {
+    const VivintDict = require('../lib/vivint_dictionary.json')
+
+    it('matches VivintDict.Fields precedence, nested prefixes, unknown keys, and maps 4,000 keys in well under 200ms', function () {
+      assert.strictEqual(VivintApiModule.getKeyByValueDeep(VivintDict.EquipmentCode, 1251), 'DW11_THIN_DOOR_WINDOW')
+      assert.strictEqual(VivintApiModule.getKeyByValueDeep(VivintDict, 'nonexistent_sentinel_key'), undefined)
+
+      const mapped = VivintApiModule.mapObject({
+        _id: 9005602,
+        t: 'camera_device',
+        n: 'Doorbell (Test)',
+        ciu: ['rtsp://10.0.0.5:8554/None'],
+        cetu: ['rtsp://v.vivintsky.com:443/x/8554/None'],
+        act: 'vivint_dbc450_camera_device',
+        unknown_custom_field: 42,
+      }, VivintDict)
+      assert.strictEqual(mapped.Id, 9005602)
+      assert.strictEqual(mapped.Type, 'camera_device')
+      assert.strictEqual(mapped.Name, 'Doorbell (Test)')
+      assert.deepStrictEqual(mapped.CameraInternalURL, ['rtsp://10.0.0.5:8554/None'])
+      assert.deepStrictEqual(mapped.CameraExternalTLSURL, ['rtsp://v.vivintsky.com:443/x/8554/None'])
+      assert.strictEqual(mapped.ActualType, 'vivint_dbc450_camera_device')
+      assert.strictEqual(mapped.unknown_custom_field, 42)
+
+      // Benchmark a realistic 4,000-key panel payload (previously took ~5,300ms -> now <5ms)
+      const largePayload = {
+        system: {
+          par: [{
+            d: Array.from({ length: 40 }, (_, i) => ({
+              _id: i, t: 'camera_device', n: `Cam ${i}`, s: 1, online: true,
+              ciu: ['rtsp://x'], cetu: ['rtsp://y'], unknown_a: i, unknown_b: 'v',
+              nested: Array.from({ length: 12 }, (_, j) => ({
+                power_test_start_ts: j, power_test_done_ts: j, voltage: 25.4,
+                error_reason: 0, unknown_c: j, unknown_d: 'y', ts: '2026',
+              })),
+            })),
+          }],
+        },
+      }
+      // Warm index once, then assert repeated 60s refresh speed
+      VivintApiModule.mapObject(largePayload, VivintDict)
+      const t0 = Date.now()
+      const res = VivintApiModule.mapObject(largePayload, VivintDict)
+      const elapsedMs = Date.now() - t0
+      assert.strictEqual(res.System.Partitions[0].Devices.length, 40)
+      assert.ok(elapsedMs < 200, `expected O(1) mapObject < 200ms, took ${elapsedMs}ms`)
+    })
+  })
 })

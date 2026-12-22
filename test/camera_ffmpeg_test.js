@@ -1,7 +1,5 @@
-// Runs the live-stream arguments from buildStreamArgs() with the bundled ffmpeg (ffmpeg-for-homebridge)
-// against a generated local file instead of the camera's RTSP stream, and checks that video frames are reported
-// on stdout (-progress) and SRTP packets actually arrive. This proves the argument set is accepted by the ffmpeg
-// version we ship; real Vivint RTSP streams still need tester confirmation.
+// Exercises the plugin's bundled ffmpeg (ffmpeg-for-homebridge) for decoupled live-view audio,
+// camera snapshots, HKSV fMP4 recording, and independent SRTP/H.264 decoding of DirectVideoStream.
 
 const assert = require('assert')
 const cp = require('child_process')
@@ -14,7 +12,7 @@ const path = require('path')
 const Camera = require('../lib/accessories/camera.js')
 const { buildRecordingArgs } = require('../lib/camera_recording.js')
 const { Mp4BoxParser, Fmp4SegmentAssembler } = require('../lib/fmp4_parser.js')
-const { DirectVideoStream } = require('../lib/direct_stream.js')
+const { DirectVideoStream, buildAudioOnlyStreamArgs } = require('../lib/direct_stream.js')
 const { buildRtpPacket, packetizeNalu, splitAnnexBIfPresent, NAL_TYPE_SPS, NAL_TYPE_PPS, NAL_TYPE_IDR } = require('../lib/h264_rtp.js')
 
 // FFMPEG_PATH: set by test/integration/run.js to the ffmpeg installed with the packed plugin (CI's unit job installs
@@ -80,26 +78,26 @@ const available = ffmpegPath && fs.existsSync(ffmpegPath)
     return args
   }
 
-  /** Streams `file` with the plugin's arguments until video packets arrive (or ffmpeg exits / 10s pass). */
-  async function stream({ mode, file, withAudio }) {
-    const video = await bind()
+  /** Streams decoupled AAC-ELD audio from `file` using buildAudioOnlyStreamArgs until SRTP packets arrive. */
+  async function streamAudio(file) {
     const audio = await bind()
-    const returnVideoPort = await freeUdpPort()
-    let returnAudioPort = await freeUdpPort()
-    while (returnAudioPort === returnVideoPort) returnAudioPort = await freeUdpPort()
+    const returnAudioPort = await freeUdpPort()
     const key = Buffer.alloc(30, 7)
-    const args = adaptRtspArgsForLocalFile(Camera.buildStreamArgs({
-      mode, rtspTransport: 'tcp', rtspUrl: 'RTSP_URL', withAudio,
-      request: { video: { width: 640, height: 360, fps: 30, pt: 99, max_bit_rate: 299, mtu: 1316 }, audio: { pt: 110, sample_rate: 16, max_bit_rate: 24, channel: 1 } },
+    const args = adaptRtspArgsForLocalFile(buildAudioOnlyStreamArgs({
+      rtspTransport: 'tcp',
+      rtspUrl: 'RTSP_URL',
+      request: { audio: { pt: 110, sample_rate: 16, max_bit_rate: 24, channel: 1 } },
       session: {
-        address: '127.0.0.1', videoPort: video.address().port, returnVideoPort, videoSSRC: 1, videoSRTP: key,
-        audioPort: audio.address().port, returnAudioPort, audioSSRC: 2, audioSRTP: key,
+        address: '127.0.0.1',
+        audioPort: audio.address().port,
+        returnAudioPort,
+        audioSSRC: 2,
+        audioSRTP: key,
       },
     }), file, { realtime: true })
 
     return new Promise((resolve) => {
       const proc = cp.spawn(ffmpegPath, args)
-      let firstFrame = false
       let stderr = ''
       let done = false
       const finish = (exit) => {
@@ -108,48 +106,30 @@ const available = ffmpegPath && fs.existsSync(ffmpegPath)
         clearInterval(poll)
         clearTimeout(timer)
         proc.kill('SIGKILL')
-        // let in-flight UDP packets arrive
         setTimeout(() => {
-          video.close()
           audio.close()
-          resolve({ firstFrame, videoPackets: video.packets, audioPackets: audio.packets, exit, stderr })
+          resolve({ audioPackets: audio.packets, exit, stderr })
         }, 200)
       }
-      proc.stdout.on('data', (d) => {
-        const m = /frame=\s*(\d+)/.exec(String(d))
-        if (m && Number(m[1]) > 0) firstFrame = true
-      })
       proc.stderr.on('data', (d) => { stderr += d })
-      // Copy mode uses wall-clock timestamps, so -re does not throttle a file: ffmpeg may finish (exit 0) quickly
       proc.on('close', (code) => finish(code))
       const poll = setInterval(() => {
-        if (firstFrame && video.packets > 5 && (!withAudio || audio.packets > 5)) finish('streaming')
+        if (audio.packets > 5) finish('streaming')
       }, 50)
       const timer = setTimeout(() => finish('timeout'), 10000)
     })
   }
 
-  for (const mode of ['copy', 'transcode']) {
-    it(`${mode} mode: reports video frames and sends SRTP video and audio`, async function () {
-      const res = await stream({ mode, file: withAudioFile, withAudio: true })
-      assert.ok(res.exit === 'streaming' || res.exit === 0, `ffmpeg exit ${res.exit}\n${res.stderr.slice(-1500)}`)
-      assert.ok(res.firstFrame, 'frame=N>0 reported on stdout')
-      assert.ok(res.videoPackets > 5 && res.audioPackets > 5, JSON.stringify({ ...res, stderr: undefined }))
-    })
-  }
-
-  it('copy mode without audio streams video from a source that has no audio track', async function () {
-    const res = await stream({ mode: 'copy', file: videoOnlyFile, withAudio: false })
+  it('buildAudioOnlyStreamArgs sends AAC-ELD SRTP audio packets with the bundled ffmpeg', async function () {
+    const res = await streamAudio(withAudioFile)
     assert.ok(res.exit === 'streaming' || res.exit === 0, `ffmpeg exit ${res.exit}\n${res.stderr.slice(-1500)}`)
-    assert.ok(res.firstFrame && res.videoPackets > 5, JSON.stringify({ ...res, stderr: undefined }))
-    assert.strictEqual(res.audioPackets, 0)
+    assert.ok(res.audioPackets > 5, JSON.stringify({ ...res, stderr: undefined }))
   })
 
-  it('requesting audio from a source without an audio track makes ffmpeg fail (why audio is gated)', async function () {
-    const res = await stream({ mode: 'copy', file: videoOnlyFile, withAudio: true })
+  it('buildAudioOnlyStreamArgs fails cleanly on a source without an audio track (video continues independently)', async function () {
+    const res = await streamAudio(videoOnlyFile)
     assert.ok(res.exit !== 'streaming' && res.exit !== 0, `ffmpeg exit ${res.exit}`)
-    assert.ok(!res.firstFrame)
-    assert.strictEqual(res.videoPackets, 0)
+    assert.strictEqual(res.audioPackets, 0)
   })
 
   it('buildSnapshotArgs produces a valid scaled JPEG with the bundled ffmpeg', function () {

@@ -871,5 +871,18 @@ describe('DeviceSet', function () {
       ds.devicesById[1].handlePatch({ Id: 1, CurrentSoftwareVersion: '' })
       assert.strictEqual(infoSvc.valueOf(Characteristic.FirmwareRevision), '3.28.0')
     })
+
+    it('maps vivint_dbc450_camera_device to Doorbell Camera Pro Gen 3 (DBC450)', function () {
+      DeviceSet = DeviceSetModule({}, silentLog, MockHomebridge, mockVivintApi)
+      const acc = DeviceSet.createDeviceAccessory({
+        Id: 9005602,
+        Type: 'camera_device',
+        ActualType: 'vivint_dbc450_camera_device',
+        Name: 'Doorbell Test',
+      })
+      const infoSvc = acc.getService(Service.AccessoryInformation)
+      assert.strictEqual(infoSvc.valueOf(Characteristic.Manufacturer), 'Vivint')
+      assert.strictEqual(infoSvc.valueOf(Characteristic.Model), 'Doorbell Camera Pro Gen 3 (DBC450)')
+    })
   })
 })

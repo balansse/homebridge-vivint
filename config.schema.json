@@ -169,20 +169,9 @@
           "description": "Some cameras report motion as a short status message. Turn this on if a camera never shows motion in HomeKit; the log suggests it when such a message arrives. These messages are also sent when a detection ends, so you may get extra motion notifications.",
           "type": "boolean"
         },
-        "videoProcessing": {
-          "title": "Camera live view video",
-          "description": "'Pass through' (default) sends the camera's H.264 video to HomeKit via FFmpeg unchanged (light on CPU). 'Direct RTSP->SRTP (experimental)' bypasses FFmpeg for video entirely—forwarding H.264 RTP packets straight into HomeKit SRTP in Node.js for the fastest startup, with decoupled audio and automatic fallback to FFmpeg pass-through if a camera uses an unsupported codec or RTSP dialect. 'Transcode' re-encodes with libx264 at the size HomeKit asks for (CPU-heavy, may be needed away from home / over cellular).",
-          "type": "string",
-          "default": "copy",
-          "oneOf": [
-            { "title": "Pass through via FFmpeg (default)", "enum": ["copy"] },
-            { "title": "Direct RTSP->SRTP (experimental, zero-FFmpeg video)", "enum": ["direct"] },
-            { "title": "Transcode (libx264)", "enum": ["transcode"] }
-          ]
-        },
         "rtspTransport": {
           "title": "Camera stream transport",
-          "description": "How the plugin reads camera streams from the panel. TCP is the most reliable; try UDP only if streams don't start.",
+          "description": "How FFmpeg reads camera streams for snapshots, HKSV recordings, and live-view audio (live-view video always streams directly over RTSP/RTSPS TCP). TCP is the most reliable; try UDP only if FFmpeg streams don't start.",
           "type": "string",
           "default": "tcp",
           "oneOf": [

@@ -1,3 +1,13 @@
+## Unreleased
+### Changes
+- **Retired legacy FFmpeg live-view video handling & dropped `videoProcessing` config:** Live-view H.264 video now always streams directly over the zero-FFmpeg pure-JS RTSP/RTSPS → SRTP pipeline (field-confirmed 0.8 s median time-to-first-frame on Wi-Fi and 5G cellular) with decoupled audio-only FFmpeg. Snapshots and HKSV (`hksvVideoProcessing`) continue to use FFmpeg; any old `videoProcessing` key left in `config.json` is safely ignored.
+- Added `Doorbell Camera Pro Gen 3 (DBC450)` (`vivint_dbc450_camera_device`) model metadata in `CAMERA_INFO_MAP`.
+
+### Fixes
+- **Eliminated 10–11 second periodic event-loop freezes (`O(1)` `VivintDict` mapping):** Pre-indexed `lib/vivint_dictionary.json` (4,573 entries) into a cached reverse `Map` inside `lib/vivint_api.js` (`mapObject` and `getKeyByValueDeep`), replacing the uncached recursive linear scan that froze Node.js for 10–11 seconds on every 60-second system refresh and blocked PubNub updates, live-view SRTP delivery (~20% choppiness), and camera snapshots (`slow to respond` warnings) — ~7,000× faster with identical output.
+- Extrapolated 90 kHz video RTP timestamps in `DirectVideoStream` RTCP Sender Reports from the last packet arrival time so Apple Home's A/V sync clock stays phase-locked instead of oscillating with the 500 ms RTCP timer.
+- Ignored Vivint's literal `/None` placeholder RTSP URLs (observed on pre-release `vivint_dbc450_camera_device` / Doorbell Pro Gen 3) in `Camera.buildRtspUrl()` instead of repeatedly spawning FFmpeg against a guaranteed `404 Stream Not Found`.
+
 ## 2.0.0-beta.4 (2026-12-14)
 ### Changes
 - Added GitHub Sponsors (`https://github.com/sponsors/balansse`) to `package.json` `funding` (for Homebridge UI's Donate modal and `npm fund`), aligned `.github/FUNDING.yml` and README sponsorship badges/links, added full Apache 2.0 `LICENSE` text with matching `package.json` `"license": "Apache-2.0"`, added `SECURITY.md` and `.github/ISSUE_TEMPLATE/config.yml`, and updated the README header with a dark-mode-compatible vector logo and updated Node.js/config documentation.

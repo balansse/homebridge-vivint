@@ -582,8 +582,8 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
       .split('\n').some((l) => l.includes(`srtp://127.0.0.1:${videoPort}?`))
 
     it('answers a live-stream start immediately and frees the stream slot when the camera is unreachable (#134)', async function () {
-      // The mock camera URL (rtsp://127.0.0.1:9) refuses connections: START answers right away once ffmpeg
-      // spawns, then ffmpeg exits before sending video and forceStopStreamingSession frees the HAP slot.
+      // The mock camera URL (rtsp://127.0.0.1:9) refuses connections: DirectVideoStream answers START right away,
+      // fails on ECONNREFUSED, and forceStopStreamingSession frees the HAP slot without spawning FFmpeg.
       const stream = await streamSetup('Front Doorbell', streamPortBase)
       const first = await stream.setup()
       assert.strictEqual(first.res.status, 0)
@@ -592,23 +592,21 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
       const logStart = hb.log.length
       const t0 = Date.now()
       const res = await stream.start(first.sessionId)
-      assert.strictEqual(res.status, 0, `expected immediate START ack on spawn, got ${JSON.stringify(res)}`)
+      assert.strictEqual(res.status, 0, `expected immediate START ack, got ${JSON.stringify(res)}`)
       assert.ok(Date.now() - t0 < 1500, `START answered too slowly (${Date.now() - t0}ms)`)
       await waitFor(
-        () => /Stream for session \S+ failed: ffmpeg exited with code \d+ before sending video/.test(hb.log.slice(logStart)),
+        () => /Direct RTSP->SRTP stream for session \S+ failed before first frame/.test(hb.log.slice(logStart)),
         { timeout: 10000, message: 'unreachable camera failure logged' }
       )
       const log = hb.log.slice(logStart)
-      assert.match(log, /\[Front Doorbell\] Starting stream for session \S+ \(video: copy, audio: no, RTSP over tcp\)/)
-      assert.ok(log.includes('-codec:v copy'), 'copy pipeline used by default')
-      assert.ok(log.includes('-bsf:v dump_extra=k'), 'inline SPS/PPS dump_extra enabled')
+      assert.match(log, /\[Front Doorbell\] Starting direct RTSP->SRTP stream for session \S+ \(audio: no, source: panel\)/)
 
       await waitFor(async () => (await stream.setup()).status === 0, { timeout: 5000, message: 'SetupEndpoints SUCCESS again (not BUSY)' })
-      await waitFor(() => !streamFfmpegRunning(streamPortBase), { timeout: 5000, message: 'no leftover stream ffmpeg' })
+      assert.strictEqual(streamFfmpegRunning(streamPortBase), false, 'no FFmpeg video process spawned')
       hb.assertAlive()
     })
 
-    it('answers a live-stream start immediately when the camera hangs, then stops it after 15s without video (#134)', async function () {
+    it('answers a live-stream start immediately when the camera hangs, then stops it and releases the slot (#134)', async function () {
       this.timeout(60000)
       const stream = await streamSetup('Garage Camera', streamPortBase + 4000)
       const first = await stream.setup()
@@ -619,16 +617,17 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
       const res = await stream.start(first.sessionId)
       const answeredAfter = Date.now() - t0
       assert.strictEqual(res.status, 0, `START answered with ${JSON.stringify(res)}`)
-      assert.ok(answeredAfter < 1500, `answered after ${answeredAfter}ms (immediate on spawn, well below HAP 3s warning)`)
-      await waitFor(() => streamFfmpegRunning(streamPortBase + 4000), { timeout: 5000, message: 'ffmpeg running for hanging camera' })
-      await waitFor(() => mock.hangSockets.length > 0, { timeout: 5000, message: 'ffmpeg connected to hanging camera' })
+      assert.ok(answeredAfter < 1500, `answered after ${answeredAfter}ms (immediate, well below HAP 3s warning)`)
+      await waitFor(() => mock.hangSockets.length > 0, { timeout: 5000, message: 'DirectVideoStream connected to hanging camera' })
 
-      // Still in use until the watchdog fires
+      // Still in use until RTSP DESCRIBE timeout (6s) or first-frame watchdog (15s) fires
       assert.strictEqual((await stream.setup()).status, 1, 'BUSY while the stream is open')
-      await waitFor(() => /\[Garage Camera\] No video from the camera within 15s; stopping stream/.test(hb.log.slice(logStart)),
-        { timeout: 25000, message: 'first-frame watchdog' })
+      await waitFor(
+        () => /\[Garage Camera\] (?:Direct RTSP->SRTP stream for session \S+ failed before first frame|No video from the camera within 15s; stopping direct stream)/.test(hb.log.slice(logStart)),
+        { timeout: 25000, message: 'hanging stream stopped cleanly' }
+      )
       await waitFor(async () => (await stream.setup()).status === 0, { timeout: 5000, message: 'stream slot released' })
-      await waitFor(() => !streamFfmpegRunning(streamPortBase + 4000), { timeout: 5000, message: 'ffmpeg stopped cleanly' })
+      assert.strictEqual(streamFfmpegRunning(streamPortBase + 4000), false, 'no FFmpeg video process spawned')
       assert.doesNotMatch(hb.log.slice(logStart), /slow to respond|didn't respond at all/)
       hb.assertAlive()
     })
@@ -1588,7 +1587,7 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
       }
     })
 
-    it('streams H.264 directly over SRTP without FFmpeg when videoProcessing is "direct", and falls back cleanly on error', async function () {
+    it('streams H.264 directly over SRTP without FFmpeg by default (zero-FFmpeg video)', async function () {
       this.timeout(90000)
       const crypto = require('crypto')
       const dgram = require('dgram')
@@ -1670,7 +1669,6 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
           mockPort,
           grpcMockPort,
           certPath: certs.cert,
-          platformConfig: { videoProcessing: 'direct' },
         })
         hbOAuth.start()
         const directHap = new HapClient(oauthHapPort, PIN, { agent })

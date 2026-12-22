@@ -477,7 +477,7 @@ describe('Phase 4 Direct RTSP->SRTP Pipeline', function () {
 		})
 	})
 
-	describe('Camera videoProcessing: "direct" integration & automatic FFmpeg copy fallback', function () {
+	describe('Camera direct RTSP->SRTP integration', function () {
 		let tmp
 		const logLines = []
 		const log = Object.assign((...a) => logLines.push(a.join(' ')), {
@@ -501,7 +501,7 @@ describe('Phase 4 Direct RTSP->SRTP Pipeline', function () {
 			const cam = Object.create(Camera.prototype)
 			Object.assign(cam, {
 				log,
-				config: { videoProcessing: 'direct' },
+				config: {},
 				data: {
 					Name: 'Front Doorbell',
 					CameraInternalURL: [`rtsp://127.0.0.1:${port}/Video-70`],
@@ -600,16 +600,13 @@ describe('Phase 4 Direct RTSP->SRTP Pipeline', function () {
 			}
 		})
 
-		it('falls back automatically to FFmpeg copy mode when the RTSP stream uses an unsupported codec (e.g. H265)', async function () {
+		it('logs an error and releases the HomeKit stream slot when the RTSP stream uses an unsupported codec (e.g. H265)', async function () {
 			const server = await startMockRtspServer({ codec: 'H265', sdpSpsPps: false })
-			const fakeFfmpeg = path.join(tmp, 'fallback-ffmpeg.sh')
-			const argsFile = path.join(tmp, 'fallback-args.txt')
-			fs.writeFileSync(fakeFfmpeg, `#!/bin/sh\nprintf '%s\\n' "$@" > "${argsFile}"\nprintf "frame=3\\nprogress=continue\\n"\nexec sleep 30\n`, { mode: 0o755 })
 			const srtpKey = crypto.randomBytes(30)
 			try {
-				const cam = makeDirectCamera({ port: server.port, ffmpegPath: fakeFfmpeg })
+				const cam = makeDirectCamera({ port: server.port })
 				const [rvp, rap] = await Camera.reserveUdpPorts(2, 'udp4')
-				cam.pendingSessions.FB1 = {
+				cam.pendingSessions.U1 = {
 					address: '127.0.0.1',
 					videoPort: 54980,
 					returnVideoPort: rvp,
@@ -621,23 +618,64 @@ describe('Phase 4 Direct RTSP->SRTP Pipeline', function () {
 					audioSRTP: srtpKey,
 				}
 				const err = await new Promise((resolve) => cam.handleStreamRequest({
-					sessionID: 'FB1',
+					sessionID: 'U1',
 					type: 'start',
 					video: { width: 1280, height: 720, fps: 30, pt: 99 },
 				}, resolve))
 				assert.ifError(err)
 
-				for (let i = 0; i < 60 && !(cam.ongoingSessions.FB1 && cam.ongoingSessions.FB1.process && cam.ongoingSessions.FB1.started); i++) {
+				for (let i = 0; i < 60 && cam.forceStopped.length === 0; i++) {
 					await new Promise((r) => setTimeout(r, 25))
 				}
-				assert.ok(cam.ongoingSessions.FB1 && cam.ongoingSessions.FB1.process, 'fell back to FFmpeg process')
-				assert.strictEqual(cam.ongoingSessions.FB1.started, true)
-				const args = fs.readFileSync(argsFile, 'utf8').trim().split('\n')
-				assert.strictEqual(args[args.indexOf('-codec:v') + 1], 'copy')
-				assert.ok(logLines.some((l) => /Unsupported video codec.*H265.*falling back to FFmpeg copy mode/.test(l)), logLines.join('\n'))
-				assert.ok(logLines.some((l) => l.includes('[StreamMetrics] [direct->copy] session=FB1 firstFrameMs=') && l.includes('directFail=')), logLines.join('\n'))
+				assert.deepStrictEqual(cam.forceStopped, ['U1'], 'HomeKit stream slot released on unsupported codec')
+				assert.deepStrictEqual(cam.ongoingSessions, {})
+				assert.ok(logLines.some((l) => /Unsupported video codec.*H265/.test(l)), logLines.join('\n'))
 				cam.destroy()
 			} finally {
+				await server.close()
+			}
+		})
+
+		it('extrapolates 90 kHz RTP timestamp in periodic RTCP Sender Reports to stay phase-locked with wall clock', async function () {
+			const server = await startMockRtspServer({ auth: 'none' })
+			const receiverSock = await bindUdp()
+			const srtpKey = crypto.randomBytes(30)
+			const decryptor = new SrtpSession(srtpKey)
+			try {
+				const [rvp, rap] = await Camera.reserveUdpPorts(2, 'udp4')
+				const direct = new DirectVideoStream({
+					cameraName: 'Front Doorbell',
+					sessionId: 'SR1',
+					rtspUrl: `rtsp://127.0.0.1:${server.port}/Video-70`,
+					request: { video: { width: 1280, height: 720, fps: 30, pt: 99, mtu: 1316, rtcp_interval: 0.5 } },
+					session: {
+						address: '127.0.0.1',
+						videoPort: receiverSock.address().port,
+						returnVideoPort: rvp,
+						videoSSRC: 0x11223344,
+						videoSRTP: srtpKey,
+						audioPort: 54996,
+						returnAudioPort: rap,
+						audioSSRC: 2,
+						audioSRTP: srtpKey,
+					},
+					log,
+					withAudio: false,
+				})
+				await direct.start()
+				// Wait for initial RTCP SR + second 500ms timer RTCP SR
+				const srs = () => receiverSock.packets
+					.filter((p) => p[1] === 200)
+					.map((p) => decryptor.decryptSrtcp(p).readUInt32BE(16))
+				for (let i = 0; i < 60 && srs().length < 2; i++) await new Promise((r) => setTimeout(r, 25))
+				const tsList = srs()
+				assert.ok(tsList.length >= 2, `expected >= 2 RTCP SRs, got ${tsList.length}`)
+				const deltaTicks = (tsList[1] - tsList[0]) >>> 0
+				// ~500 ms at 90 kHz ~= 45,000 ticks (allow wide CI scheduling margin: 15,000..90,000)
+				assert.ok(deltaTicks >= 15000 && deltaTicks <= 90000, `expected extrapolated 90kHz RTCP SR delta ~45000, got ${deltaTicks}`)
+				direct.forceKill()
+			} finally {
+				receiverSock.close()
 				await server.close()
 			}
 		})
