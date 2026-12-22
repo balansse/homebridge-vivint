@@ -1,4 +1,4 @@
-## Unreleased
+## 2.0.0-beta.5 (2026-12-22)
 ### Changes
 - **Retired legacy FFmpeg live-view video handling & dropped `videoProcessing` config:** Live-view H.264 video now always streams directly over the zero-FFmpeg pure-JS RTSP/RTSPS → SRTP pipeline (field-confirmed 0.8 s median time-to-first-frame on Wi-Fi and 5G cellular) with decoupled audio-only FFmpeg. Snapshots and HKSV (`hksvVideoProcessing`) continue to use FFmpeg; any old `videoProcessing` key left in `config.json` is safely ignored.
 - Added `Doorbell Camera Pro Gen 3 (DBC450)` (`vivint_dbc450_camera_device`) model metadata in `CAMERA_INFO_MAP`.

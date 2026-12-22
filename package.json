@@ -1,6 +1,6 @@
 {
   "name": "@balansse/homebridge-vivint",
-  "version": "2.0.0-beta.4",
+  "version": "2.0.0-beta.5",
   "description": "Control Vivint with HomeBridge",
   "license": "Apache-2.0",
   "author": "Alexandr Balan <balansse@gmail.com>",
