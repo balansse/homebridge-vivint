@@ -220,6 +220,52 @@ describe('Panel (gRPC security A3 & reboot switch F1)', function () {
     })
   })
 
+  describe('already armed / re-arming', function () {
+    const { ARMED_STAY, ARMED_AWAY, DISARMED } = VivintDict.SecurityState
+    const setup = ({ local, remote, failures = 0 }) => {
+      const states = []
+      const made = makePanel({
+        data: { Status: local },
+        vivintApi: {
+          isOAuth: false,
+          renewSystemInfo: async () => {},
+          deviceSnapshot: () => ({ Devices: [{ Id: 1, Status: remote }] }),
+          setPanelState: async (state) => {
+            states.push(state)
+            if (state !== DISARMED && failures-- > 0) throw new VivintApiError('PUT failed: HTTP 502', { status: 502 })
+          },
+        },
+      })
+      made.panel.rearmRetryMs = 1
+      const target = made.secService.getCharacteristic(Characteristic.SecuritySystemTargetState)
+      return { ...made, states, target }
+    }
+    const { STAY_ARM } = Characteristic.SecuritySystemTargetState
+
+    it('leaves the panel alone when Vivint confirms it is already armed as requested', async function () {
+      const { states, target } = setup({ local: ARMED_STAY, remote: ARMED_STAY })
+      await target.triggerSet(STAY_ARM)
+      assert.deepStrictEqual(states, [])
+    })
+
+    it('still arms when the local state is outdated', async function () {
+      const { states, target } = setup({ local: ARMED_STAY, remote: DISARMED })
+      await target.triggerSet(STAY_ARM)
+      assert.strictEqual(states[states.length - 1], ARMED_STAY)
+    })
+
+    it('retries once when re-arming fails after the disarm, then reports the error', async function () {
+      const ok = setup({ local: ARMED_AWAY, remote: ARMED_AWAY, failures: 1 })
+      await ok.target.triggerSet(STAY_ARM)
+      assert.deepStrictEqual(ok.states, [DISARMED, ARMED_STAY, ARMED_STAY])
+
+      const bad = setup({ local: ARMED_AWAY, remote: ARMED_AWAY, failures: 5 })
+      await assert.rejects(bad.target.triggerSet(STAY_ARM), /HTTP 502/)
+      assert.deepStrictEqual(bad.states, [DISARMED, ARMED_STAY, ARMED_STAY])
+      assert.ok(bad.logs.some(([lvl, msg]) => lvl === 'error' && msg.includes('DISARMED but re-arming failed')))
+    })
+  })
+
   describe('momentary Reboot switch (F1, #148)', function () {
     it('omits the Reboot switch by default and removes a stale cached one in place', function () {
       const stale = new Service.Switch('Panel Reboot', 'reboot')

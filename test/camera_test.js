@@ -890,6 +890,23 @@ describe('Camera', function () {
       camOptIn.destroy()
     })
 
+    it('skips /None placeholders in favour of a real URL, and does not start ffmpeg for offline cameras', async function () {
+      const cam = Object.create(Camera.prototype)
+      Object.assign(cam, {
+        log,
+        config: {},
+        data: { Name: 'Cam', CameraInternalURL: ['rtsp://10.0.0.5:8554/None', 'rtsp://10.0.0.5:8554/Video-5'] },
+        vivintApi: { panelLogin: { Name: 'u', Password: 'p' } },
+        ffmpegPath: '/must/not/spawn',
+      })
+      assert.strictEqual(cam.rtspUrl, 'rtsp://u:p@10.0.0.5:8554/Video-5')
+      cam.data.Online = false
+      await assert.rejects(cam.takeSnapshot({}), /Camera is offline/)
+      cam.data = { Name: 'Cam', CameraInternalURL: ['rtsp://10.0.0.5:8554/None'] }
+      assert.strictEqual(cam.rtspUrl, undefined)
+      cam.destroy()
+    })
+
     it('logs redacted [StreamMetrics] for snapshots without leaking credentials', async function () {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hbv-metrics-'))
       try {

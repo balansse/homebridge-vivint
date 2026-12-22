@@ -84,6 +84,23 @@ describe('http', function () {
     assert.deepStrictEqual(res.json(), { ok: true })
   })
 
+  it('keeps credentials on same-origin redirects and drops them when the redirect leaves the origin', async function () {
+    const headers = { Authorization: 'Bearer SECRET', cookie: 's=SECRET', 'Cache-Control': 'no-store' }
+    handler = (req, res) => {
+      if (req.url === '/same') { res.writeHead(302, { location: '/new' }); return res.end() }
+      if (req.url === '/other') { res.writeHead(302, { location: `https://127.0.0.1:${port}/new` }); return res.end() }
+      res.end('{}')
+    }
+    await httpRequest({ url: url('/same'), headers, agent })
+    assert.strictEqual(received.headers.authorization, 'Bearer SECRET')
+    assert.strictEqual(received.headers.cookie, 's=SECRET')
+    await httpRequest({ url: url('/other'), headers, agent })
+    assert.strictEqual(received.url, '/new')
+    assert.strictEqual(received.headers.authorization, undefined)
+    assert.strictEqual(received.headers.cookie, undefined)
+    assert.strictEqual(received.headers['cache-control'], 'no-store')
+  })
+
   it('does not follow redirects when allowRedirects is false', async function () {
     handler = (req, res) => {
       res.writeHead(302, { location: 'vivint://app/oauth_redirect?code=abc', 'set-cookie': ['sid=123; Path=/'] })

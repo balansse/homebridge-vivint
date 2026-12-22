@@ -2,8 +2,19 @@
 ### Changes
 - **Retired legacy FFmpeg live-view video handling & dropped `videoProcessing` config:** Live-view H.264 video now always streams directly over the zero-FFmpeg pure-JS RTSP/RTSPS → SRTP pipeline (field-confirmed 0.8 s median time-to-first-frame on Wi-Fi and 5G cellular) with decoupled audio-only FFmpeg. Snapshots and HKSV (`hksvVideoProcessing`) continue to use FFmpeg; any old `videoProcessing` key left in `config.json` is safely ignored.
 - Added `Doorbell Camera Pro Gen 3 (DBC450)` (`vivint_dbc450_camera_device`) model metadata in `CAMERA_INFO_MAP`.
+- An old `videoProcessing` setting is now reported in the log at startup (a warning for `transcode`, which no longer has an equivalent).
+- `[StreamMetrics]` lines moved from info to debug level.
+- Snapshots are no longer attempted for cameras Vivint reports as offline.
+- Removed the unused `get-port` dependency and refreshed locked dependencies.
 
 ### Fixes
+- A revoked or already used OAuth refresh token is no longer sent to Vivint again on every refresh; the plugin says once that a new token is needed.
+- Camera streams from Vivint's cloud (`cameraStreamSource: "external"`) now verify the server's TLS certificate before sending the camera login, for live view, audio, snapshots, and recordings. Local streams addressed by IP are unaffected.
+- Live view that goes silent for 15 seconds is ended, which frees the HomeKit stream slot.
+- Slow cameras get the full 15 seconds to start live view; each step was limited to 6 - 8 seconds.
+- A `/None` placeholder no longer hides a usable stream URL listed after it, and a camera without a usable URL is explained in the log.
+- Setting the panel to the armed state it is already in no longer disarms and re-arms it. When re-arming fails after switching between Stay and Away, it is tried once more.
+- The Vivint token and session cookie are no longer forwarded when a request is redirected to another server.
 - **Eliminated 10–11 second periodic event-loop freezes (`O(1)` `VivintDict` mapping):** Pre-indexed `lib/vivint_dictionary.json` (4,573 entries) into a cached reverse `Map` inside `lib/vivint_api.js` (`mapObject` and `getKeyByValueDeep`), replacing the uncached recursive linear scan that froze Node.js for 10–11 seconds on every 60-second system refresh and blocked PubNub updates, live-view SRTP delivery (~20% choppiness), and camera snapshots (`slow to respond` warnings) — ~7,000× faster with identical output.
 - Extrapolated 90 kHz video RTP timestamps in `DirectVideoStream` RTCP Sender Reports from the last packet arrival time so Apple Home's A/V sync clock stays phase-locked instead of oscillating with the 500 ms RTCP timer.
 - Ignored Vivint's literal `/None` placeholder RTSP URLs (observed on pre-release `vivint_dbc450_camera_device` / Doorbell Pro Gen 3) in `Camera.buildRtspUrl()` instead of repeatedly spawning FFmpeg against a guaranteed `404 Stream Not Found`.

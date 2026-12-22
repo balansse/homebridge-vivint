@@ -60,6 +60,29 @@ describe('VivintApi', function () {
 
   afterEach(() => { http.httpRequest = realHttpRequest })
 
+  describe('rejected OAuth refresh token', function () {
+    const reject = (status, error) => ({ status, body: { error } })
+
+    it('is never sent again once Vivint reports invalid_grant', async function () {
+      const Api = VivintApiModule({ authMethod: 'oauth' }, log)
+      const creds = { refreshToken: 'dead' }
+      script = [reject(400, 'invalid_grant')]
+      for (let i = 0; i < 3; i++) {
+        await assert.rejects(Api.doAuth(creds, { retry: false, forceRefresh: true }),
+          (err) => err instanceof VivintApiModule.VivintAuthError && err.permanent === true)
+      }
+      assert.strictEqual(calls.length, 1)
+    })
+
+    it('is tried again after a rejection that does not say the token is dead', async function () {
+      const Api = VivintApiModule({ authMethod: 'oauth' }, log)
+      const creds = { refreshToken: 'maybe' }
+      script = [reject(400, 'temporarily_unavailable'), { body: { access_token: makeJwt(3600), refresh_token: 'next' } }, authOk()]
+      await assert.rejects(Api.doAuth(creds, { retry: false }), (err) => !err.permanent)
+      assert.strictEqual((await Api.doAuth(creds, { retry: false })).refreshToken, 'next')
+    })
+  })
+
   describe('.doAuth', function () {
     it('uses the refresh token and adopts a rotated session cookie', async function () {
       script = [authOk('s=rotated')]

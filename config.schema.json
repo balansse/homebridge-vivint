@@ -76,7 +76,7 @@
         },
         "showPanelTriggerAlarmSwitch": {
           "title": "Show panel trigger alarm switch (caution)",
-          "description": "WARNING: Turning this switch on immediately triggers an emergency alarm on your Vivint panel (including siren and central monitoring dispatch if monitored). Adds a momentary 'Trigger Alarm' switch to the panel accessory that resets off after 1 second. Leave off unless you intentionally want panic alarm triggering in HomeKit. Updates in place without re-creating the panel.",
+          "description": "WARNING: Turning this switch on immediately triggers an emergency alarm on your Vivint panel (including siren and central monitoring dispatch if monitored). Adds a momentary 'Trigger Alarm' switch to the panel accessory that resets off after 1 second. Scenes, automations and voice commands such as \"turn everything on\" can switch it on too. Leave off unless you intentionally want panic alarm triggering in HomeKit. Updates in place without re-creating the panel.",
           "type": "boolean",
           "default": false
         },

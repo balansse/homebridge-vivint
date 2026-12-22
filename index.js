@@ -57,6 +57,13 @@ module.exports = function (homebridge) {
       this.startup = null
       this.stopped = false
 
+      if (this.config.videoProcessing === 'transcode') {
+        log.warn("The 'videoProcessing: transcode' setting is no longer supported and is ignored: live view now always passes the camera's " +
+          "H.264 video through unchanged. Remove it from the plugin config. (Recordings have their own 'hksvVideoProcessing' setting.)")
+      } else if (this.config.videoProcessing !== undefined) {
+        log.info("The 'videoProcessing' setting is no longer used and can be removed from the plugin config.")
+      }
+
       if (!config || !config.refreshToken) {
         log.error("No refresh token configured. Open the plugin settings to log in to Vivint and generate one.")
         return
@@ -244,19 +251,31 @@ module.exports = function (homebridge) {
       })
       deviceSet.handleSnapshot(vivintApi.deviceSnapshot(), vivintApi.deviceSnapshotTs())
 
+      // Once Vivint has declared the refresh token dead, only a new token and a restart can help: say so once and
+      // stop calling the API. PubNub stays connected, so updates that still arrive are applied.
+      let tokenRejected = false
+      const onRefreshError = (what) => (err) => {
+        if (!err || !err.permanent) return log.error(what, describeError(err))
+        if (tokenRejected) return
+        tokenRejected = true
+        log.error(`${err.message} Until then, commands will fail and device states may be out of date.`)
+      }
+
       //Refreshing the token
       this.timers.push(setInterval(() => {
         supervisor.check()
+        if (tokenRejected) return
         vivintApi.renew()
           .then((vivintApi) => vivintApi.renewPanelLogin())
-          .catch((err) => log.error("Error refreshing login info:", describeError(err)))
+          .catch(onRefreshError("Error refreshing login info:"))
       }, config_apiLoginRefreshSecs * 1000))
 
       //Setting up the system info refresh to keep the notification stream active
       this.timers.push(setInterval(() => {
+          if (tokenRejected) return
           vivintApi.renewSystemInfo()
             .then((vivintApi) => deviceSet.handleSnapshot(vivintApi.deviceSnapshot(), vivintApi.deviceSnapshotTs()))
-            .catch((err) => log.error("Error getting system info:", describeError(err)))
+            .catch(onRefreshError("Error getting system info:"))
       }, (config_apiLoginRefreshSecs / 20) * 1000))
     }
 

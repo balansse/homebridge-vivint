@@ -600,6 +600,54 @@ describe('Phase 4 Direct RTSP->SRTP Pipeline', function () {
 			}
 		})
 
+		const pending = async (receiverPort) => {
+			const [rvp, rap] = await Camera.reserveUdpPorts(2, 'udp4')
+			const key = crypto.randomBytes(30)
+			return {
+				address: '127.0.0.1', videoPort: receiverPort, returnVideoPort: rvp, videoSSRC: 1, videoSRTP: key,
+				audioPort: 54990, returnAudioPort: rap, audioSSRC: 2, audioSRTP: key,
+			}
+		}
+		const startRequest = (sessionID) => ({ sessionID, type: 'start', video: { width: 1280, height: 720, fps: 30, pt: 99, mtu: 1200 } })
+
+		it('ends a stream that goes silent while the connection stays open, but not because Node was blocked', async function () {
+			const { DirectVideoStream } = require('../lib/direct_stream.js')
+			const server = await startMockRtspServer()
+			const receiverSock = await bindUdp()
+			try {
+				const ended = []
+				const stream = new DirectVideoStream({
+					sessionId: 'S', rtspUrl: `rtsp://127.0.0.1:${server.port}/Video-70`, request: startRequest('S'),
+					session: await pending(receiverSock.address().port), log, stallTimeoutMs: 600,
+					onEnded: (err, info) => ended.push([err.message, info.hadFirstFrame]),
+				})
+				await stream.start()
+				for (let i = 0; i < 40 && !stream.sentFirstFrame; i++) await new Promise((r) => setTimeout(r, 5))
+				assert.ok(stream.sentFirstFrame)
+				const blockedUntil = Date.now() + 900
+				while (Date.now() < blockedUntil) { /* block the event loop for longer than the stall timeout */ }
+				await new Promise((r) => setTimeout(r, 50))
+				assert.deepStrictEqual(ended, [], 'a blocked event loop is not a silent camera')
+				for (let i = 0; i < 60 && ended.length === 0; i++) await new Promise((r) => setTimeout(r, 25))
+				assert.deepStrictEqual(ended, [['no video received for 1s', true]])
+				assert.strictEqual(stream.stallTimer, null)
+			} finally {
+				receiverSock.close()
+				await server.close()
+			}
+		})
+
+		it('gives a slow camera the whole first-frame window', async function () {
+			const cam = makeDirectCamera({ port: 9 })
+			cam.firstFrameTimeoutMs = 4321
+			cam.pendingSessions.W1 = await pending(54980)
+			await new Promise((resolve) => cam.handleStreamRequest(startRequest('W1'), resolve))
+			const { directStream } = cam.ongoingSessions.W1
+			assert.strictEqual(directStream.connectTimeoutMs, 4321)
+			assert.strictEqual(directStream.requestTimeoutMs, 4321)
+			cam.destroy()
+		})
+
 		it('logs an error and releases the HomeKit stream slot when the RTSP stream uses an unsupported codec (e.g. H265)', async function () {
 			const server = await startMockRtspServer({ codec: 'H265', sdpSpsPps: false })
 			const srtpKey = crypto.randomBytes(30)

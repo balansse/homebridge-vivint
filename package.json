@@ -36,7 +36,6 @@
     "@grpc/proto-loader": "^0.8.1",
     "@homebridge/plugin-ui-utils": "^2.3.0",
     "ffmpeg-for-homebridge": "2.2.2",
-    "get-port": "^5.1.1",
     "isobject": "^4.0.0",
     "pubnub": "^14.0.1"
   },
