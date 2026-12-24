@@ -8,7 +8,7 @@ const https = require('https')
 const net = require('net')
 const { URL } = require('url')
 const grpc = require('@grpc/grpc-js')
-const { loadGarageProto, loadSecurityProto, loadBeamProto } = require('../../lib/vivint_grpc.js')
+const { loadGarageProto, loadSecurityProto, loadBeamProto, loadClimateProto } = require('../../lib/vivint_grpc.js')
 
 const SENTINELS = {
   refreshToken: 's=SENTINEL_REFRESH_TOKEN_9f3a',
@@ -476,7 +476,20 @@ class MockVivintGrpc {
     const { Garage } = loadGarageProto()
     const { Security } = loadSecurityProto()
     const { Beam } = loadBeamProto()
+    const { ClimatePublic } = loadClimateProto()
+    this.climateDevices = [] // ClimateDevice messages of a listing
+    this.climateStreams = new Set()
+    this.climateStreamCalls = [] // metadata of every stream opened
     this.server = new grpc.Server()
+    const climateSet = (method) => (call, cb) => this._dispatch(method, call, cb, () => ({}))
+    this.server.addService(ClimatePublic.service, {
+      GetClimateDevicesStreaming: (call) => this._streamClimate(call),
+      SetCoolSetpoint: climateSet('SetCoolSetpoint'),
+      SetHeatSetpoint: climateSet('SetHeatSetpoint'),
+      SetTemperatureSetpoints: climateSet('SetTemperatureSetpoints'),
+      SetOperatingMode: climateSet('SetOperatingMode'),
+      SetFanMode: climateSet('SetFanMode'),
+    })
     this.server.addService(Garage.service, {
       GetAllGarageDoors: (call, cb) => this._dispatch('GetAllGarageDoors', call, cb, () => ({ garage_doors: this.doors })),
       OpenGarageDoor: (call, cb) => this._dispatch('OpenGarageDoor', call, cb, () => ({})),
@@ -515,6 +528,22 @@ class MockVivintGrpc {
 
   clearOverrides() {
     this.overrides = []
+  }
+
+  _streamClimate(call) {
+    const metadata = call.metadata.getMap()
+    this.climateStreamCalls.push({ request: call.request, metadata })
+    const token = (metadata.authorization || '').replace(/^Bearer /, '')
+    if (!this.mockVivint.oauthValidAccessTokens.has(token)) {
+      return call.emit('error', { code: grpc.status.UNAUTHENTICATED, details: 'invalid or expired access token' })
+    }
+    this.climateStreams.add(call)
+    call.on('cancelled', () => this.climateStreams.delete(call))
+    call.write({ climate_devices: this.climateDevices, deleted_device_ids: [] })
+  }
+
+  pushClimate(message) {
+    this.climateStreams.forEach((call) => call.write(message))
   }
 
   _dispatch(method, call, cb, handler) {

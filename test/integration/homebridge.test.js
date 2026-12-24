@@ -1499,6 +1499,76 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
       await hbOAuth.stop()
     })
 
+    it('shows a linked Nest thermostat, follows its updates, sends changes, and keeps it across restarts (#176)', async function () {
+      const id = 'urn:vivint:nest:SENTINEL-NEST'
+      const nest = {
+        id, name: 'Living Room Nest', is_online: true, temperature_units: 'CELSIUS', nest_thermostat_device: {},
+        components: [
+          { id: 't', temperature_detection: { current_temperature: 21.5 } },
+          { id: 'h', humidity_detection: { value: '44' } },
+          { id: 's', setpoints: { heat_setpoint: 20 } },
+          { id: 'm', operating_mode_setting: { modes_supported: ['OFF', 'HEAT', 'COOL', 'AUTO'], current_mode: 'HEAT' } },
+          { id: 'o', operating_state: { current_state: 'IDLE' } },
+          { id: 'f', fan_setting: { modes_supported: ['AUTO_LOW', 'THIRTY_MINUTE'], current_mode: 'AUTO_LOW' } },
+        ],
+      }
+      const start = async () => {
+        hbOAuth = new HomebridgeProcess({
+          storage: oauthStorage, hapPort: oauthHapPort, mockPort, grpcMockPort, certPath: certs.cert,
+          platformConfig: { authMethod: 'oauth', refreshToken: SENTINELS.oauthRefreshToken },
+        })
+        hbOAuth.start()
+        await waitFor(() => /Adding 0 accessories/.test(hbOAuth.log), { timeout: 60000, message: 'OAuth Nest bootstrap' })
+      }
+      const finish = async () => {
+        assert.ok(!FATAL_PATTERNS.some((p) => p.test(hbOAuth.log)), hbOAuth.tail(80))
+        assert.ok(!/illegal value|Characteristic .* (expected|was supplied)/i.test(hbOAuth.log), hbOAuth.tail(80))
+        assert.ok(!hbOAuth.log.includes(SENTINELS.oauthAccessPrefix), 'OAuth access token not logged')
+        assert.ok(await hbOAuth.stop(), 'exited cleanly with the stream open')
+      }
+      grpcMock.climateDevices = [nest]
+      try {
+        await start()
+        await waitFor(() => /Added Nest thermostat/.test(hbOAuth.log), { message: 'Nest added' })
+        assert.strictEqual(grpcMock.climateStreamCalls.at(-1).metadata['x-viv-system-id'], String(PANEL_ID))
+        const ref = (type) => oauthHap.find('Living Room Nest', T.Thermostat, type)
+        const temperature = await ref(T.CurrentTemperature)
+        assert.strictEqual((await oauthHap.get(temperature)).value, 21.5)
+        const target = await ref(T.TargetTemperature)
+        assert.strictEqual((await oauthHap.get(target)).value, 20)
+
+        // An update only carries what changed
+        grpcMock.pushClimate({ climate_devices: [{ id, components: [{ id: 't', temperature_detection: { current_temperature: 23 } }] }] })
+        await waitFor(async () => (await oauthHap.get(temperature)).value === 23, { timeout: 5000, message: 'temperature updated' })
+
+        // Changes made together become one mode and one temperature request
+        const before = grpcMock.calls.length
+        const mode = await ref(T.TargetHeatingCoolingState)
+        const results = await Promise.all([oauthHap.set(target, 19), oauthHap.set(mode, 2)])
+        assert.deepStrictEqual(results.map((r) => r.status), [0, 0])
+        const calls = grpcMock.calls.slice(before)
+        assert.deepStrictEqual(calls.map((c) => c.method), ['SetOperatingMode', 'SetCoolSetpoint'])
+        assert.strictEqual(calls[0].request.mode, 'COOL')
+        assert.strictEqual(calls[1].request.celsius, 19)
+        assert.deepStrictEqual([calls[1].request.device_id, calls[1].request.component_id, calls[1].request.system_id], [id, 's', String(PANEL_ID)])
+
+        grpcMock.override('SetOperatingMode', { code: grpc.status.RESOURCE_EXHAUSTED, details: 'rate limited' })
+        assert.notStrictEqual((await oauthHap.set(mode, 0)).status, 0, 'a refused change is reported')
+        assert.match(hbOAuth.log, /about 5 a minute/)
+        await finish()
+
+        // After a restart it is the same accessory, not a new one
+        await start()
+        await waitFor(async () => (await oauthHap.get(temperature)).value === 21.5, { message: 'Nest restored' })
+        assert.ok(!/Added Nest thermostat/.test(hbOAuth.log), 'reused the cached accessory')
+        grpcMock.pushClimate({ climate_devices: [], deleted_device_ids: [id] })
+        await waitFor(async () => !(await oauthHap.accessories()).some((a) => a.name === 'Living Room Nest'), { timeout: 5000, message: 'Nest removed' })
+        await finish()
+      } finally {
+        grpcMock.climateDevices = []
+      }
+    })
+
     it('controls Beam camera switches, wireless sensor chime, panel alarm/update switches, and changed_by history end-to-end', async function () {
       const prevCamOverride = mock.deviceOverrides[70]
       const prevSensorOverride = mock.deviceOverrides[42]

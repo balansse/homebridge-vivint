@@ -1,0 +1,372 @@
+// Vivint climate service, which has the Google Nest thermostats linked to a system.
+// Taken from natekspencer/vivintpy (MIT), which reconstructed it from the Vivint app's generated protobuf classes: field
+// names, numbers and wire types are exact. Only the methods this plugin calls are included.
+syntax = "proto3";
+
+package climate;
+
+import "google/protobuf/timestamp.proto";
+
+message ClimateDevice {
+  string id = 1;
+  string name = 2;
+  bool is_online = 3;
+  repeated Component components = 4;
+  GetGlobalSettingsResponse.TemperatureUnits temperature_units = 9;
+  oneof details {
+    Ct100ThermostatDevice ct100_thermostat_device = 5;
+    Ct200ThermostatDevice ct200_thermostat_device = 6;
+    Ev2ThermostatDevice ev2_thermostat_device = 7;
+    NestThermostatDevice nest_thermostat_device = 8;
+    Ev2ZThermostatDevice ev2z_thermostat_device = 10;
+    PegasusThermostatDevice pegasus_thermostat_device = 11;
+  }
+}
+
+message Component {
+  enum OfflineReason {
+    UNKNOWN = 0;
+    POWER_OFF = 1;
+    HARDWARE_FAILURE = 2;
+    SOFTWARE_ERROR = 3;
+    MAINTENANCE = 4;
+    BRIDGE_OFFLINE = 5;
+    MQTT_BROKER_ISSUES = 6;
+    LOSS_OF_WIFI_OR_CELLULAR = 7;
+    NETWORK_CONGESTION = 8;
+    ROUTER_OR_MODEM_MALFUNCTION = 9;
+    FIREWALL_OR_SECURITY_SETTINGS = 10;
+    DNS_PROBLEMS = 11;
+    IP_ADDRESS_CHANGE = 12;
+    REBOOT = 13;
+    SOFTWARE_UPDATE = 14;
+    INVALID_VENDOR_TOKEN = 15;
+  }
+  message Deletable {
+    bool deleted = 1;
+  }
+  message DeviceInfo {
+    int32 /* enum, type unresolved */ manufacturer = 1;
+    string firmware_version = 8;
+    string hardware_version = 9;
+    string serial_number = 10;
+    string mac_address = 11;
+    oneof product {
+      int32 /* enum, type unresolved */ vivint_product = 5;
+      int32 /* enum, type unresolved */ uei_product = 6;
+      int32 /* enum, type unresolved */ google_product = 7;
+    }
+  }
+  message HumidityDetection {
+    int64 value = 1;
+  }
+  message HumiditySetpoint {
+    int64 setpoint = 1;
+  }
+  message Online {
+    bool value = 1;
+    Component.OfflineReason offline_reason = 2;
+  }
+  message Rebootable {
+  }
+  message Schedule {
+    message Period {
+      message Stage {
+        message Time {
+          int32 hour = 1;
+          int32 minute = 2;
+        }
+        Component.Schedule.Period.Stage.Time start_time = 1;
+        double heat_setpoint = 2;
+        double cool_setpoint = 3;
+      }
+      Component.Schedule.Period.Stage wake = 1;
+      Component.Schedule.Period.Stage leave = 2;
+      Component.Schedule.Period.Stage arrive = 3;
+      Component.Schedule.Period.Stage sleep = 4;
+    }
+    Component.Schedule.Period weekday_schedule = 1;
+    Component.Schedule.Period weekend_schedule = 2;
+    bool schedule_enabled = 3;
+    bool schedule_initialized = 4;
+  }
+  message SetpointLock {
+    bool enabled = 1;
+    double lower_cool = 2;
+    double lower_heat = 3;
+    double upper_cool = 4;
+    double upper_heat = 5;
+    double max_heat = 6;
+    double min_heat = 7;
+    double max_cool = 8;
+    double min_cool = 9;
+  }
+  message Setpoints {
+    double cool_setpoint = 1;
+    double heat_setpoint = 2;
+    double minimum_temperature = 3;
+    double maximum_temperature = 4;
+    double min_setpoint_difference_c = 5;
+    double min_setpoint_difference_f = 6;
+  }
+  message SmartComfortTargets {
+    message Setpoints {
+      double home = 1;
+      double away = 2;
+      double sleep = 3;
+      double vacation = 4;
+    }
+    Component.SmartComfortTargets.Setpoints cool_setpoints = 1;
+    Component.SmartComfortTargets.Setpoints heat_setpoints = 2;
+  }
+  message TemperatureDetection {
+    double current_temperature = 1;
+  }
+  message WiFi {
+    string ssid = 1;
+  }
+  message ZwaveDiagnostics {
+    string protocol_description = 1;
+  }
+  message DemandResponse {
+    enum EventStatus {
+      EVENT_STATUS_UNSPECIFIED = 0;
+      EVENT_STATUS_NORMAL = 1;
+      EVENT_STATUS_PRE_CONDITIONING = 2;
+      EVENT_STATUS_INACTIVE = 3;
+    }
+    message SetpointTarget {
+      enum TargetType {
+        UNSPECIFIED = 0;
+        COOL = 1;
+        HEAT = 2;
+      }
+      Component.DemandResponse.SetpointTarget.TargetType target_type = 1;
+      double setpoint = 2;
+    }
+    string event_id = 1;
+    bool active = 2;
+    google.protobuf.Timestamp start_time = 3;
+    google.protobuf.Timestamp end_time = 4;
+    Component.DemandResponse.SetpointTarget setpoint_target = 5;
+    Component.DemandResponse.EventStatus event_type = 6;
+    Component.DemandResponse.EventStatus event_status = 7;
+  }
+  message Battery {
+    enum Status {
+      UNSPECIFIED = 0;
+      NORMAL = 1;
+      LOW = 2;
+      CRITICAL = 3;
+    }
+    int32 battery_level = 1;
+    Component.Battery.Status battery_status = 2;
+  }
+  message FanSetting {
+    enum Mode {
+      UNSPECIFIED = 0;
+      FIFTEEN_MINUTE = 1;
+      THIRTY_MINUTE = 2;
+      FORTY_FIVE_MINUTE = 3;
+      SIXTY_MINUTE = 4;
+      ONE_TWENTY_MINUTE = 5;
+      TWO_FORTY_MINUTE = 6;
+      FOUR_EIGHTY_MINUTE = 7;
+      SEVEN_TWENTY_MINUTE = 8;
+      NINE_SIXTY_MINUTE = 9;
+      AUTO_LOW = 10;
+      AUTO_HIGH = 11;
+      ON_LOW = 12;
+      ON_HIGH = 13;
+    }
+    repeated Component.FanSetting.Mode modes_supported = 1;
+    Component.FanSetting.Mode current_mode = 2;
+    bool is_on = 3;
+  }
+  message HoldMode {
+    enum Mode {
+      UNSPECIFIED = 0;
+      BY_SCHEDULE = 1;
+      UNTIL_NEXT = 2;
+      TWO_HOURS = 3;
+      PERMANENT = 4;
+    }
+    Component.HoldMode.Mode mode = 2;
+  }
+  message HumidityMode {
+    enum Mode {
+      UNSPECIFIED = 0;
+      OFF = 1;
+      HUMIDIFY = 2;
+      DEHUMIDIFY = 3;
+    }
+    Component.HumidityMode.Mode mode = 1;
+    repeated Component.HumidityMode.Mode modes_supported = 2;
+  }
+  message OperatingModeSetting {
+    enum Mode {
+      UNSPECIFIED = 0;
+      OFF = 1;
+      HEAT = 2;
+      COOL = 3;
+      AUTO = 4;
+      EMERGENCY_HEAT = 5;
+      RESUME = 6;
+      FAN_ONLY = 7;
+      FURNACE = 8;
+      DRY_AIR = 9;
+      MOIST_AIR = 10;
+      AUTO_CHANGEOVER = 11;
+      ENERGY_SAVE_HEAT = 12;
+      ENERGY_SAVE_COOL = 13;
+      AWAY = 14;
+      ECO = 101;
+    }
+    repeated Component.OperatingModeSetting.Mode modes_supported = 1;
+    Component.OperatingModeSetting.Mode current_mode = 2;
+    Component.OperatingModeSetting.Mode last_active_mode = 3;
+  }
+  message OperatingState {
+    enum State {
+      UNSPECIFIED = 0;
+      IDLE = 1;
+      HEATING = 2;
+      COOLING = 3;
+      FAN_ON = 4;
+      ERROR = 5;
+    }
+    Component.OperatingState.State current_state = 1;
+    Component.OperatingState.State last_active_state = 2;
+  }
+  string id = 1;
+  oneof value {
+    Component.TemperatureDetection temperature_detection = 2;
+    Component.Setpoints setpoints = 3;
+    Component.FanSetting fan_setting = 4;
+    Component.ZwaveDiagnostics zwave_diagnostics = 5;
+    Component.HumidityDetection humidity_detection = 6;
+    Component.SetpointLock setpoint_lock = 8;
+    Component.Schedule schedule = 9;
+    Component.OperatingModeSetting operating_mode_setting = 10;
+    Component.OperatingState operating_state = 11;
+    Component.Battery battery = 12;
+    Component.HumidityMode humidity_mode = 14;
+    Component.HumiditySetpoint humidity_setpoint = 15;
+    Component.Deletable deletable = 16;
+    Component.Rebootable rebootable = 17;
+    Component.DeviceInfo device_info = 18;
+    Component.HoldMode hold_mode = 19;
+    Component.DemandResponse demand_response = 20;
+    Component.SmartComfortTargets smart_comfort_targets = 21;
+    Component.Online online = 22;
+    Component.WiFi wi_fi = 23;
+  }
+}
+
+message Ct100ThermostatDevice {
+}
+
+message Ct200ThermostatDevice {
+}
+
+message Ev2ThermostatDevice {
+}
+
+message Ev2ZThermostatDevice {
+}
+
+message NestThermostatDevice {
+}
+
+message PegasusThermostatDevice {
+}
+
+message GetClimateDevicesStreamingRequest {
+  int64 system_id = 1;
+}
+
+message GetClimateDevicesStreamingResponse {
+  repeated ClimateDevice climate_devices = 1;
+  repeated string deleted_device_ids = 2;
+}
+
+message GetGlobalSettingsResponse {
+  enum TemperatureUnits {
+    UNSPECIFIED = 0;
+    CELSIUS = 1;
+    FAHRENHEIT = 2;
+  }
+  GetGlobalSettingsResponse.TemperatureUnits temperature_units = 1;
+}
+
+message SetCoolSetpointRequest {
+  int64 system_id = 1;
+  string device_id = 2;
+  string component_id = 5;
+  oneof setpoint {
+    double fahrenheit = 3;
+    double celsius = 4;
+  }
+}
+
+message SetCoolSetpointResponse {
+}
+
+message SetFanModeRequest {
+  int64 system_id = 1;
+  string device_id = 2;
+  Component.FanSetting.Mode mode = 3;
+  string component_id = 4;
+}
+
+message SetFanModeResponse {
+}
+
+message SetHeatSetpointRequest {
+  int64 system_id = 1;
+  string device_id = 2;
+  string component_id = 5;
+  oneof setpoint {
+    double fahrenheit = 3;
+    double celsius = 4;
+  }
+}
+
+message SetHeatSetpointResponse {
+}
+
+message SetOperatingModeRequest {
+  int64 system_id = 1;
+  string device_id = 2;
+  Component.OperatingModeSetting.Mode mode = 3;
+  string component_id = 4;
+}
+
+message SetOperatingModeResponse {
+}
+
+message SetTemperatureSetpointsRequest {
+  int64 system_id = 1;
+  string device_id = 2;
+  string component_id = 7;
+  oneof heat_setpoint {
+    double heat_fahrenheit = 3;
+    double heat_celsius = 4;
+  }
+  oneof cool_setpoint {
+    double cool_fahrenheit = 5;
+    double cool_celsius = 6;
+  }
+}
+
+message SetTemperatureSetpointsResponse {
+}
+
+service ClimatePublic {
+  rpc GetClimateDevicesStreaming(GetClimateDevicesStreamingRequest) returns (stream GetClimateDevicesStreamingResponse);
+  rpc SetCoolSetpoint(SetCoolSetpointRequest) returns (SetCoolSetpointResponse);
+  rpc SetFanMode(SetFanModeRequest) returns (SetFanModeResponse);
+  rpc SetHeatSetpoint(SetHeatSetpointRequest) returns (SetHeatSetpointResponse);
+  rpc SetOperatingMode(SetOperatingModeRequest) returns (SetOperatingModeResponse);
+  rpc SetTemperatureSetpoints(SetTemperatureSetpointsRequest) returns (SetTemperatureSetpointsResponse);
+}

@@ -5,6 +5,7 @@ const PlatformName = "Vivint"
 const VivintApiModule = require("./lib/vivint_api.js")
 const DeviceSetModule = require("./lib/device_set.js")
 const { describeError } = require("./lib/http.js")
+const { ClimateManager, DEVICE_CLASS_NAME: CLIMATE_CLASS_NAME } = require("./lib/climate.js")
 const PubNubSupervisor = require("./lib/pubnub_supervisor.js")
 const { startWithRetry, StartupCancelled } = require("./lib/startup_retry.js")
 
@@ -54,6 +55,7 @@ module.exports = function (homebridge) {
       this.pubNub = null
       this.pubNubSupervisor = null
       this.deviceSet = null
+      this.climate = null
       this.startup = null
       this.stopped = false
 
@@ -192,8 +194,14 @@ module.exports = function (homebridge) {
       const panelOf = (acc) => acc.context.panelId !== undefined ? acc.context.panelId : vivintApi.defaultPanelId
       let currentPanelCached = cachedAccessories.filter((acc) => `${panelOf(acc)}` === `${vivintApi.panelId}`)
 
+      //Nest thermostats aren't in the snapshot: ClimateManager looks after them. It needs the OAuth login.
+      let climateAccessories = vivintApi.isOAuth
+          ? currentPanelCached.filter((acc) => acc.context.deviceClassName === CLIMATE_CLASS_NAME)
+          : []
+
       //Remove stale/ignored accessories, and accessories of another panel
       let removedAccessories = cachedAccessories
+          .filter((acc) => !climateAccessories.includes(acc))
           .filter((acc) => !currentPanelCached.includes(acc) || !snapshotAccessories.some((snap_acc) => snap_acc.context.id === acc.context.id))
       //Remove accessories that are handled differently (and previously enabled cameras if disabled now)
       let changedAccessories = currentPanelCached
@@ -208,7 +216,7 @@ module.exports = function (homebridge) {
       log.info(`Adding ${newAccessories.length} accessories`)
       api.registerPlatformAccessories(PluginName, PlatformName, newAccessories)
 
-      let keptAccessories = cachedAccessories.filter((el) => !removedAndChangedAccessories.includes(el))
+      let keptAccessories = cachedAccessories.filter((el) => !removedAndChangedAccessories.includes(el) && !climateAccessories.includes(el))
 
       //Record the panel on accessories cached by older versions
       keptAccessories.forEach((acc) => {
@@ -231,6 +239,8 @@ module.exports = function (homebridge) {
       if (boundAccessories.length > 0) {
         api.updatePlatformAccessories(boundAccessories)
       }
+
+      if (vivintApi.isOAuth) this.startClimate(vivintApi, DeviceSet, climateAccessories)
 
       // Reconnects PubNub after it gives up retrying, and resubscribes if the stream goes quiet for too long
       const supervisor = new PubNubSupervisor(pubNub, [vivintApi.pubNubChannel()], log)
@@ -279,11 +289,35 @@ module.exports = function (homebridge) {
       }, (config_apiLoginRefreshSecs / 20) * 1000))
     }
 
+    /** Shows Nest thermostats, which come from a separate Vivint service. */
+    startClimate(vivintApi, DeviceSet, cachedAccessories) {
+      // No values until the service has sent them
+      setCatastrophe(cachedAccessories)
+      this.climate = new ClimateManager({
+        vivintApi,
+        config: this.config,
+        log: this.log,
+        cachedAccessories,
+        hooks: {
+          create: (data) => DeviceSet.createDeviceAccessory(data),
+          bind: (accessory, data) => this.deviceSet.bindAccessory(accessory, data),
+          restored: (accessory) => clearCatastrophe([accessory]),
+          added: (accessory) => this.api.registerPlatformAccessories(PluginName, PlatformName, [accessory]),
+          removed: (accessory) => {
+            this.deviceSet.unbindAccessory(accessory)
+            this.api.unregisterPlatformAccessories(PluginName, PlatformName, [accessory])
+          },
+        },
+      })
+      this.climate.start()
+    }
+
     shutdown() {
       this.stopped = true
       if (this.startup) this.startup.cancel()
       this.timers.forEach((t) => clearInterval(t))
       this.timers = []
+      if (this.climate) this.climate.destroy()
       if (this.deviceSet) this.deviceSet.destroy()
       if (this.pubNubSupervisor) this.pubNubSupervisor.destroy()
       if (this.pubNub) this.stopPubNub(this.pubNub)

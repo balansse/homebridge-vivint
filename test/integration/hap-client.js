@@ -13,7 +13,7 @@ const T = {
   LockMechanism: '45', LockCurrentState: '1D', LockTargetState: '1E',
   SecuritySystem: '7E', SecuritySystemCurrentState: '66', SecuritySystemTargetState: '67',
   GarageDoorOpener: '41', CurrentDoorState: 'E', TargetDoorState: '32',
-  Thermostat: '4A', TargetTemperature: '35', CurrentTemperature: '11', TargetHeatingCoolingState: '33',
+  CurrentRelativeHumidity: '10', Thermostat: '4A', TargetTemperature: '35', CurrentTemperature: '11', TargetHeatingCoolingState: '33',
   HeatingThresholdTemperature: '12', CoolingThresholdTemperature: '0D', TemperatureDisplayUnits: '36',
   Fan: '40', Lightbulb: '43', Switch: '49', Outlet: '47', OutletInUse: '26', On: '25', Brightness: '8',
   Battery: '96', BatteryLevel: '68', StatusLowBattery: '79',

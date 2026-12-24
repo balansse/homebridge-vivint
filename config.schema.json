@@ -16,7 +16,7 @@
       },
         "authMethod": {
             "title": "Authentication method",
-            "description": "Use 'OAuth' for garage door open/close control (Vivint retired the legacy garage endpoint), gRPC panel arm/disarm, Beam gRPC camera controls (privacy mode, deter mode, chime extender, camera reboot), and authenticator-app 2FA. Click 'Generate New Refresh Token' above after switching methods so your refresh token matches, then Save and restart Homebridge.",
+            "description": "Use 'OAuth' for garage door open/close control (Vivint retired the legacy garage endpoint), gRPC panel arm/disarm, Beam gRPC camera controls (privacy mode, deter mode, chime extender, camera reboot), Google Nest thermostats linked to Vivint, and authenticator-app 2FA. Click 'Generate New Refresh Token' above after switching methods so your refresh token matches, then Save and restart Homebridge.",
             "type": "string",
             "default": "legacy",
             "oneOf": [
@@ -52,6 +52,7 @@
             "typeahead": {
               "source": [
                 "thermostat_device",
+                "nest_thermostat_device",
                 "door_lock_device",
                 "garage_door_device",
                 "camera_device",

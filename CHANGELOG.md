@@ -1,5 +1,6 @@
 ## Unreleased
 ### Changes
+- Google Nest thermostats linked to Vivint are back in HomeKit when `authMethod` is `oauth` (#176): temperature, humidity, mode, target temperatures and fan, updated live. This uses Vivint's new thermostat service, ported from `vivintpy`, and has not been tried with a real Nest yet. If another plugin already adds your Nest, add `nest_thermostat_device` to **Ignore Devices** to avoid duplicates (an existing `thermostat_device` entry already does this).
 - Added `outletDeviceIds` and `switchDeviceIds`: show selected Vivint switches and dimmers in HomeKit as an on/off Outlet or Switch, for example an outlet module that appears as a dimmable light (Discussion #131). The accessory and its room are kept, but scenes and automations that use it may need to be set up again.
 - Added `thermostatFanOnMode`: choose how long the thermostat fan runs when it is turned on in HomeKit, from 15 minutes to 16 hours, or until it is turned off. The default is still 30 minutes (Discussion #111).
 - Cameras without a stream address, such as the Doorbell Camera Pro Gen 3 (DBC450), now show Vivint's still image as their preview. It can be older than a normal preview. Live view and recording are not supported for these cameras.
