@@ -42,6 +42,13 @@ describe('http', function () {
 
   const url = (p) => `https://localhost:${port}${p}`
 
+  it('returns binary bodies unchanged in `buffer`', async function () {
+    const bytes = Buffer.from([0xff, 0xd8, 0x80, 0xc3, 0x28, 0x00, 0xff, 0xd9])
+    handler = (req, res) => res.end(bytes)
+    const res = await httpRequest({ url: url('/img'), agent })
+    assert.ok(res.buffer.equals(bytes))
+  })
+
   it('sends only the given headers (no User-Agent/Accept/Content-Type) for string bodies', async function () {
     await httpRequest({ method: 'PUT', url: url('/api/1/2/locks/3'), headers: { Cookie: 's=abc' }, body: '{"s":true}', agent })
     assert.strictEqual(received.method, 'PUT')

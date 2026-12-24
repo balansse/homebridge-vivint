@@ -51,6 +51,7 @@ describe('VivintApi', function () {
         status,
         headers,
         body: bodyStr,
+        buffer: next.buffer || Buffer.from(bodyStr),
         json() { return bodyStr.length ? JSON.parse(bodyStr) : undefined },
       }
     }
@@ -613,6 +614,20 @@ describe('VivintApi', function () {
       assert.strictEqual(thumbUrl, 'https://thumbs.vivintsky.com/img.jpg')
       assert.strictEqual(calls[calls.length - 1].url, 'https://www.vivintsky.com/api/13/1/50/camera-thumbnail?time=1767323045000')
       assert.strictEqual(await api.getCameraThumbnailUrl(50, 1767323045000), null)
+
+      // Thumbnail download: no Vivint credentials go to the storage host, and only JPEGs are accepted
+      const link = { status: 302, headers: { location: 'https://storage.example/img.jpg?sig=secret' }, body: '' }
+      const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x80])
+      script = [link, { status: 200, buffer: jpeg }]
+      assert.ok((await api.getCameraThumbnail(50, 1767323045000)).equals(jpeg))
+      assert.strictEqual(calls[calls.length - 1].url, 'https://storage.example/img.jpg?sig=secret')
+      assert.strictEqual(calls[calls.length - 1].headers, undefined)
+      script = [link, { status: 200, body: '<html>' }]
+      await assert.rejects(api.getCameraThumbnail(50, 1767323045000), /not a JPEG/)
+      script = [link, { status: 403, body: '' }]
+      await assert.rejects(api.getCameraThumbnail(50, 1767323045000), (err) => !/secret/.test(err.message))
+      script = [{ status: 404, body: '' }]
+      assert.strictEqual(await api.getCameraThumbnail(50, 1767323045000), null)
 
       // Non-admin blocked from system-update calls
       api.isAdmin = false

@@ -68,6 +68,44 @@
           "description": "Shows data for all configured Vivint devices in the log",
           "type": "boolean"
         },
+        "outletDeviceIds": {
+          "title": "Switches and dimmers to show as outlets",
+          "description": "Vivint switches or dimmers to show in HomeKit as an on/off Outlet, for example an outlet module that appears as a dimmable light. Add names or IDs (turn on 'Show device list' to see them in the log). The accessory and its room are kept, but scenes and automations that use it may need to be set up again.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "title": "Device name or ID",
+            "type": "string"
+          }
+        },
+        "switchDeviceIds": {
+          "title": "Switches and dimmers to show as switches",
+          "description": "Same as above, but shown as an on/off Switch. A device in both lists is shown as an outlet.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "title": "Device name or ID",
+            "type": "string"
+          }
+        },
+        "thermostatFanOnMode": {
+          "title": "Thermostat fan: how long to run",
+          "description": "What turning on a thermostat's fan in HomeKit does: run it for a set time, or keep it on until it is turned off. Your thermostat may not support every time.",
+          "type": "integer",
+          "default": 100,
+          "oneOf": [
+            { "title": "15 minutes", "enum": [99] },
+            { "title": "30 minutes (default)", "enum": [100] },
+            { "title": "45 minutes", "enum": [102] },
+            { "title": "1 hour", "enum": [101] },
+            { "title": "2 hours", "enum": [103] },
+            { "title": "4 hours", "enum": [104] },
+            { "title": "8 hours", "enum": [105] },
+            { "title": "12 hours", "enum": [107] },
+            { "title": "16 hours", "enum": [106] },
+            { "title": "Until turned off", "enum": [1] }
+          ]
+        },
         "showPanelRebootSwitch": {
           "title": "Show panel reboot switch",
           "description": "Adds a momentary 'Reboot' switch to the Vivint panel accessory that reboots the panel and turns itself back off after 1 second (requires an admin Vivint account). Toggling this updates the panel accessory in place without re-creating it.",

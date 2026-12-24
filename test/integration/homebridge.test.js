@@ -12,7 +12,7 @@ const os = require('os')
 const path = require('path')
 
 const grpc = require('@grpc/grpc-js')
-const { MockVivint, MockVivintGrpc, SENTINELS, PANEL_ID, PARTITION_ID, SECOND_PANEL_ID, SECOND_PARTITION_ID, SNAPSHOT_TS } = require('./mock-vivint')
+const { MockVivint, MockVivintGrpc, SENTINELS, THUMBNAIL_JPEG, PANEL_ID, PARTITION_ID, SECOND_PANEL_ID, SECOND_PARTITION_ID, SNAPSHOT_TS } = require('./mock-vivint')
 const { HapClient, T, tlv, tlvDecode, u8, u16, u32, f32 } = require('./hap-client')
 
 const HB_PROJECT = process.env.HB_PROJECT
@@ -53,7 +53,7 @@ function makeCert(dir) {
   cp.execFileSync('openssl', [
     'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2',
     '-keyout', key, '-out', cert, '-subj', '/CN=www.vivintsky.com',
-    '-addext', 'subjectAltName=DNS:www.vivintsky.com,DNS:id.vivint.com,DNS:grpc.vivintsky.com,DNS:ps.pndsn.com,DNS:*.pndsn.com,DNS:*.pubnub.com',
+    '-addext', 'subjectAltName=DNS:www.vivintsky.com,DNS:id.vivint.com,DNS:grpc.vivintsky.com,DNS:thumbs.vivintsky.com,DNS:ps.pndsn.com,DNS:*.pndsn.com,DNS:*.pubnub.com',
     '-addext', 'basicConstraints=critical,CA:TRUE',
   ], { stdio: 'ignore' })
   return { key, cert }
@@ -1234,6 +1234,57 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
       assert.strictEqual(hasSwitch(afterWindow), false)
       hb2.assertAlive()
       assert.ok(!FATAL_PATTERNS.some((p) => p.test(hb2.log)), hb2.tail(80))
+    })
+
+    it('shows a dimmer as an outlet in place, sends the chosen fan time, and uses still images for a DBC450', async function () {
+      const getAcc = async (name) => (await hap.accessories()).find((a) => a.name === name)
+      const svcTypes = (acc) => acc.services.map((s) => s.type)
+      const none = ['rtsp://127.0.0.1:9/None']
+      await hb2.stop()
+      mock.extraDevices = [{ _id: 9005602, t: 'camera_device', act: 'vivint_dbc450_camera_device', n: 'Gen 3', ol: true,
+        ciu: none, cius: none, ceu: none, ceus: none, ctd: '2026-12-22T19:59:11Z' }]
+      try {
+        await startHb2({})
+        const before = await waitFor(() => getAcc('Kitchen Light'), { message: 'dimmer' })
+        assert.ok(svcTypes(before).includes(T.Lightbulb))
+        await hb2.stop()
+
+        await startHb2({ outletDeviceIds: ['Kitchen Light'], thermostatFanOnMode: 103 })
+        assert.match(hb2.log, /Removing 0 accessories/)
+        const outlet = await waitFor(async () => {
+          const acc = await getAcc('Kitchen Light')
+          return acc && svcTypes(acc).includes(T.Outlet) && acc
+        }, { message: 'dimmer shown as an outlet' })
+        assert.strictEqual(outlet.aid, before.aid, 'same accessory')
+        assert.ok(!svcTypes(outlet).includes(T.Lightbulb))
+
+        const lastPut = (suffix) => mock.vivintRequests((r) => r.method === 'PUT' && r.path.endsWith(suffix)).pop()
+        await hap.set(await hap.find('Kitchen Light', T.Outlet, T.On), true)
+        assert.strictEqual(JSON.parse((await waitFor(() => lastPut('/switches/61'), { message: 'switch PUT' })).body).s, true)
+        await hap.set(await hap.find('Hall Thermostat', T.Fan, T.On), true)
+        const fan = await waitFor(() => lastPut('/thermostats/50'), { message: 'fan PUT' })
+        assert.ok(Object.values(JSON.parse(fan.body)).includes(103), fan.body)
+
+        const image = await hap.snapshot((await getAcc('Gen 3')).aid)
+        assert.strictEqual(image.status, 200)
+        assert.ok(image.raw.equals(THUMBNAIL_JPEG), 'binary image unchanged')
+        const download = mock.requests.find((r) => r.host === 'thumbs.vivintsky.com')
+        assert.strictEqual(download.headers.cookie, undefined)
+        assert.ok(!hb2.log.includes('SENTINEL_THUMB_SIGNATURE'))
+        await hb2.stop()
+
+        await startHb2({})
+        const restored = await waitFor(async () => {
+          const acc = await getAcc('Kitchen Light')
+          return acc && svcTypes(acc).includes(T.Lightbulb) && acc
+        }, { message: 'dimmer shown as a light again' })
+        assert.strictEqual(restored.aid, before.aid)
+        assert.ok(!svcTypes(restored).includes(T.Outlet))
+        hb2.assertAlive()
+        assert.ok(!FATAL_PATTERNS.some((p) => p.test(hb2.log)), hb2.tail(80))
+      } finally {
+        mock.extraDevices = []
+      }
     })
 
     it('reclassifies water sensors as LeakSensor and adds Z-Wave LR sensors when classifySensorsByType is on (F3)', async function () {

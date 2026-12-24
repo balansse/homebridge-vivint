@@ -673,6 +673,90 @@ describe('Camera', function () {
     })
   })
 
+  describe('cameras without a stream URL (DBC450)', function () {
+    const none = ['rtsp://192.168.1.2:8554/None']
+    const dbc450 = (thumbnail = async () => Buffer.from('JPEG')) => {
+      const cam = camera({ data: { Id: 9, Name: 'Gen 3', Online: true, CameraInternalURL: none, CameraInternalURLStandard: none,
+        CameraThumbnailDate: '2026-12-22T19:59:11Z' } })
+      cam.id = 9
+      cam.requested = 0
+      cam.downloads = []
+      cam.vivintApi = {
+        requestCameraThumbnail: async () => { cam.requested++ },
+        getCameraThumbnail: async (id, ts) => { cam.downloads.push([id, ts]); return thumbnail() },
+      }
+      return cam
+    }
+
+    it("uses Vivint's still image as the snapshot and downloads it again only when it changes", async function () {
+      const cam = dbc450()
+      for (let i = 0; i < 3; i++) assert.strictEqual(String((await snapshot(cam)).image), 'JPEG')
+      assert.deepStrictEqual(cam.downloads, [[9, Date.parse('2026-12-22T19:59:11Z')]])
+      assert.strictEqual(cam.requested, 1, 'a new image is requested at most once a minute')
+
+      cam.data.CameraThumbnailDate = '2026-12-22T20:05:00Z'
+      cam.thumbnailRequestedAt -= 61000
+      await snapshot(cam)
+      assert.strictEqual(cam.downloads.length, 2)
+      assert.strictEqual(cam.requested, 2)
+    })
+
+    it('answers once with an error when there is no still image, it fails, or the camera is offline', async function () {
+      const failing = dbc450(async () => { throw new Error('HTTP 500') })
+      failing.vivintApi.requestCameraThumbnail = async () => { throw new Error('nope') }
+      const missing = dbc450(async () => null)
+      const undated = dbc450()
+      delete undated.data.CameraThumbnailDate
+      const offline = dbc450()
+      offline.data.Online = false
+      for (const cam of [failing, missing, undated, offline]) {
+        const res = await snapshot(cam)
+        assert.ok(res.err instanceof Error)
+        assert.strictEqual(res.calls, 1)
+      }
+      assert.strictEqual(offline.requested, 0)
+    })
+
+    it('slows down repeated live view requests and logs the reason once', async function () {
+      this.timeout(6000)
+      const cam = dbc450()
+      const start = (id) => new Promise((resolve) => {
+        const t = Date.now()
+        cam.pendingSessions = { [id]: {} }
+        cam.startStream(id, {}, (err) => resolve({ err, ms: Date.now() - t }))
+      })
+      const waits = []
+      for (const id of ['a', 'b', 'c', 'd']) {
+        const { err, ms } = await start(id)
+        assert.match(String(err), /No stream URL/)
+        waits.push(ms)
+      }
+      assert.ok(waits[0] < 200 && waits[1] >= 450 && waits[2] >= 950 && waits[3] >= 950 && waits[3] < 2000, waits.join())
+      assert.strictEqual(logLines.filter((l) => /Cannot start live view/.test(l)).length, 1)
+
+      cam.lastRefusalAt -= 61000
+      assert.ok((await start('e')).ms < 200, 'immediate again after a quiet minute')
+      assert.strictEqual(cam.pendingRefusals.size, 0)
+    })
+
+    it('answers a refusal that is still waiting when HomeKit stops the session or Homebridge shuts down', async function () {
+      const cam = dbc450()
+      cam.hap = { StreamRequestTypes: { START: 'start', STOP: 'stop', RECONFIGURE: 'reconfigure' } }
+      cam.lastRefusalAt = Date.now()
+      cam.refusals = 2
+      const answers = []
+      cam.pendingSessions = { x: {}, y: {} }
+      cam.handleStreamRequest({ type: 'start', sessionID: 'x' }, (err) => answers.push(['x', Boolean(err)]))
+      cam.handleStreamRequest({ type: 'start', sessionID: 'y' }, (err) => answers.push(['y', Boolean(err)]))
+      cam.handleStreamRequest({ type: 'stop', sessionID: 'x' }, () => answers.push(['stop']))
+      assert.deepStrictEqual(answers, [['x', true], ['stop']])
+      cam.destroy()
+      assert.deepStrictEqual(answers[2], ['y', true])
+      await new Promise((r) => setTimeout(r, 1100))
+      assert.strictEqual(answers.length, 3, 'never answered twice')
+    })
+  })
+
   describe('Beam gRPC camera control switches (vivintpy / hacs-vivint)', function () {
     function makeChar() {
       const listeners = {}

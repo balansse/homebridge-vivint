@@ -82,6 +82,9 @@ function systemInfo(securityStatus = 0, deviceOverrides = {}, extraDevices = [])
   }
 }
 
+// Starts like a JPEG and has bytes that are not valid UTF-8
+const THUMBNAIL_JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x80, 0xc3, 0x28, 0xff, 0xd9])
+
 class MockVivint {
   constructor({ cert, key }) {
     this.requests = []
@@ -305,6 +308,15 @@ class MockVivint {
     }
     if (req.method === 'GET' && (p === `/api/panel-login/${PANEL_ID}` || p === `/api/panel-login/${SECOND_PANEL_ID}`)) {
       return json(200, { n: SENTINELS.panelUser, pswd: SENTINELS.panelPassword })
+    }
+    // Camera thumbnails: the API redirects to a signed link on another host
+    if (req.method === 'GET' && p.endsWith('/request-camera-thumbnail')) return json(200, {})
+    if (req.method === 'GET' && p.endsWith('/camera-thumbnail')) {
+      return json(302, undefined, { location: 'https://thumbs.vivintsky.com/still.jpg?sig=SENTINEL_THUMB_SIGNATURE' })
+    }
+    if (host === 'thumbs.vivintsky.com') {
+      res.writeHead(200, { 'content-type': 'image/jpeg' })
+      return res.end(THUMBNAIL_JPEG)
     }
     if (req.method === 'PUT' && p.startsWith(`/api/${SECOND_PANEL_ID}/${SECOND_PARTITION_ID}/`)) return json(200, undefined)
     if (req.method === 'PUT' && p.startsWith(`/api/${PANEL_ID}/${PARTITION_ID}/`)) {
@@ -573,4 +585,4 @@ class MockVivintGrpc {
   }
 }
 
-module.exports = { MockVivint, MockVivintGrpc, SENTINELS, PANEL_ID, PARTITION_ID, SECOND_PANEL_ID, SECOND_PARTITION_ID, CHANNEL, SNAPSHOT_TS }
+module.exports = { MockVivint, MockVivintGrpc, SENTINELS, THUMBNAIL_JPEG, PANEL_ID, PARTITION_ID, SECOND_PANEL_ID, SECOND_PARTITION_ID, CHANNEL, SNAPSHOT_TS }

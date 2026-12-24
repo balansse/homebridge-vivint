@@ -1,3 +1,12 @@
+## Unreleased
+### Changes
+- Added `outletDeviceIds` and `switchDeviceIds`: show selected Vivint switches and dimmers in HomeKit as an on/off Outlet or Switch, for example an outlet module that appears as a dimmable light (Discussion #131). The accessory and its room are kept, but scenes and automations that use it may need to be set up again.
+- Added `thermostatFanOnMode`: choose how long the thermostat fan runs when it is turned on in HomeKit, from 15 minutes to 16 hours, or until it is turned off. The default is still 30 minutes (Discussion #111).
+- Cameras without a stream address, such as the Doorbell Camera Pro Gen 3 (DBC450), now show Vivint's still image as their preview. It can be older than a normal preview. Live view and recording are not supported for these cameras.
+
+### Fixes
+- When a camera without a stream address is opened, the Home app's repeated live view requests are slowed down (a tester's log showed up to 13 per second) and the reason is logged once.
+
 ## 2.0.0-beta.5 (2026-12-22)
 ### Changes
 - **Retired legacy FFmpeg live-view video handling & dropped `videoProcessing` config:** Live-view H.264 video now always streams directly over the zero-FFmpeg pure-JS RTSP/RTSPS → SRTP pipeline (field-confirmed 0.8 s median time-to-first-frame on Wi-Fi and 5G cellular) with decoupled audio-only FFmpeg. Snapshots and HKSV (`hksvVideoProcessing`) continue to use FFmpeg; any old `videoProcessing` key left in `config.json` is safely ignored.
