@@ -599,7 +599,7 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
         { timeout: 10000, message: 'unreachable camera failure logged' }
       )
       const log = hb.log.slice(logStart)
-      assert.match(log, /\[Front Doorbell\] Starting direct RTSP->SRTP stream for session \S+ \(audio: no, source: panel\)/)
+      assert.match(log, /\[Front Doorbell\] Starting direct RTSP->SRTP stream for session \S+ \(audio: no, source: panel, stream: HD\)/)
 
       await waitFor(async () => (await stream.setup()).status === 0, { timeout: 5000, message: 'SetupEndpoints SUCCESS again (not BUSY)' })
       assert.strictEqual(streamFfmpegRunning(streamPortBase), false, 'no FFmpeg video process spawned')
@@ -1284,6 +1284,56 @@ const FATAL_PATTERNS = [/Unhandled( promise)? rejection/i, /uncaughtException/i,
         assert.ok(!FATAL_PATTERNS.some((p) => p.test(hb2.log)), hb2.tail(80))
       } finally {
         mock.extraDevices = []
+      }
+    })
+
+    it('shows cameras as separate accessories, serves previews over one permanent connection, and bridges them again', async function () {
+      const ffmpeg = process.env.FFMPEG_PATH
+      if (!ffmpeg) this.skip()
+      const { startCamera } = require('./mock-camera')
+      const { splitAnnexBIfPresent } = require('../../lib/h264_rtp.js')
+      const h264 = cp.execFileSync(ffmpeg, ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=10:duration=1', '-c:v', 'libx264',
+        '-preset', 'ultrafast', '-x264-params', 'sliced-threads=0:slices=1', '-profile:v', 'baseline', '-pix_fmt', 'yuv420p', '-g', '10', '-f', 'h264', 'pipe:1'])
+      const nalus = splitAnnexBIfPresent(h264)
+      const ofType = (...types) => nalus.filter((n) => types.includes(n[0] & 0x1f))
+      const camera = await startCamera({ sps: ofType(7)[0], pps: ofType(8)[0] })
+      const frames = ofType(1, 5)
+      let n = 0
+      const timer = setInterval(() => { camera.frame(frames[n % frames.length], n * 9000); n++ }, 100)
+
+      const names = async (client) => (await client.accessories()).map((a) => a.name)
+      await hb2.stop()
+      const previous = mock.deviceOverrides[70]
+      mock.deviceOverrides[70] = { ...previous, ciu: [camera.url], cius: undefined }
+      try {
+        await startHb2({ unbridgeCameras: true, prebufferCameraIds: ['Front Doorbell'], snapshotCacheSecs: 0 })
+        const port = Number((await waitFor(() => /Front Doorbell.* is running on port (\d+)/.exec(hb2.log), { message: 'separate camera' }))[1])
+        const bridged = await waitFor(async () => { const l = await names(hap); return l.length > 1 && l }, { message: 'bridge' })
+        assert.ok(!bridged.includes('Front Doorbell') && !bridged.includes('Garage Camera'), bridged.join())
+        assert.ok(bridged.includes('Kitchen Light'))
+        const own = new HapClient(port, PIN)
+        const [doorbell] = await waitFor(() => own.accessories(), { message: 'camera accessory' })
+        // HAP-NodeJS adds part of the address to the names of separate accessories
+        assert.match(doorbell.name, /^Front Doorbell [0-9A-F]{4}$/)
+        await waitFor(() => camera.playing.size === 1, { message: 'connection open without any request' })
+        for (let i = 0; i < 2; i++) {
+          const image = await own.snapshot(doorbell.aid)
+          assert.strictEqual(image.status, 200)
+          assert.strictEqual(image.raw.readUInt16BE(0), 0xffd8, 'JPEG')
+        }
+        assert.strictEqual(camera.connections, 1)
+        hb2.assertAlive()
+        assert.ok(!FATAL_PATTERNS.some((p) => p.test(hb2.log)), hb2.tail(80))
+        await hb2.stop()
+        await waitFor(() => camera.sockets.size === 0, { message: 'connection closed on shutdown' })
+
+        await startHb2({})
+        assert.ok((await waitFor(async () => { const l = await names(hap); return l.length > 1 && l }, { message: 'bridge' })).includes('Front Doorbell'))
+      } finally {
+        clearInterval(timer)
+        if (previous) mock.deviceOverrides[70] = previous
+        else delete mock.deviceOverrides[70]
+        await camera.close()
       }
     })
 

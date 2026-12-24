@@ -189,6 +189,12 @@ module.exports = function (homebridge) {
           })
           .filter((dvc) => dvc)
 
+      //Cameras can be separate HomeKit accessories instead of part of the bridge. Homebridge doesn't cache those, so they
+      //are created on every start, and cameras cached on the bridge are removed below.
+      const unbridged = (acc) => config.unbridgeCameras === true && config.disableCameras !== true && acc.context.deviceClassName === 'Camera'
+      let externalAccessories = snapshotAccessories.filter(unbridged)
+      snapshotAccessories = snapshotAccessories.filter((acc) => !unbridged(acc))
+
       //Device ids are only unique within a panel. Accessories cached before panelId was recorded
       //belong to the first system on the account, which is the one older versions always used.
       const panelOf = (acc) => acc.context.panelId !== undefined ? acc.context.panelId : vivintApi.defaultPanelId
@@ -224,15 +230,24 @@ module.exports = function (homebridge) {
       })
 
       let boundAccessories = keptAccessories.concat(newAccessories)
-      boundAccessories.forEach((accessory) => {
+      let failedAccessories = []
+      boundAccessories.concat(externalAccessories).forEach((accessory) => {
         let data = snapshotDevices.find((snap_device) => snap_device.Id === accessory.context.id)
         try {
           deviceSet.bindAccessory(accessory, data)
         } catch (err) {
           log.error(`Could not set up accessory '${accessory.displayName}':`, describeError(err))
           setCatastrophe([accessory])
+          failedAccessories.push(accessory)
         }
       })
+
+      externalAccessories = externalAccessories.filter((acc) => !failedAccessories.includes(acc))
+      if (externalAccessories.length > 0) {
+        log.info(`Publishing ${externalAccessories.length} cameras as separate accessories. Add each one in the Home app with this bridge's setup code: ` +
+          'Add Accessory > More options.')
+        api.publishExternalAccessories(PluginName, externalAccessories)
+      }
 
       //Persist panelId migrations and any services/controllers added or removed in place during bindAccessory
       //(such as HKSV recording services or doorbell services) right away instead of waiting for shutdown.

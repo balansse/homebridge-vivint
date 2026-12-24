@@ -4,6 +4,14 @@
 - Added `outletDeviceIds` and `switchDeviceIds`: show selected Vivint switches and dimmers in HomeKit as an on/off Outlet or Switch, for example an outlet module that appears as a dimmable light (Discussion #131). The accessory and its room are kept, but scenes and automations that use it may need to be set up again.
 - Added `thermostatFanOnMode`: choose how long the thermostat fan runs when it is turned on in HomeKit, from 15 minutes to 16 hours, or until it is turned off. The default is still 30 minutes (Discussion #111).
 - Cameras without a stream address, such as the Doorbell Camera Pro Gen 3 (DBC450), now show Vivint's still image as their preview. It can be older than a normal preview. Live view and recording are not supported for these cameras.
+- New camera settings, all off by default:
+  - `cameraPrewarm` *(experimental)*: opens a camera's stream on motion, a doorbell ring or a preview request, so live view starts faster. Live view, previews and recordings share one connection to the camera.
+  - `prebufferCameraIds` *(experimental)*: keeps selected cameras connected all the time, so HomeKit Secure Video recordings include the seconds before the motion.
+  - `cameraStreamSource: "auto"`: uses the first of direct, panel and external that answers, for each camera.
+  - `liveStream`: `sd`, or `auto` for standard definition on Apple Watch and slow connections.
+  - `hksvVideoEncoder`: hardware encoders for transcoded recordings, with libx264 as the fallback.
+  - `disableCameraAudio`: no sound in live view and recordings.
+  - `unbridgeCameras`: publishes cameras as separate HomeKit accessories. Changing it means adding the cameras to the Home app again.
 
 ### Fixes
 - When a camera without a stream address is opened, the Home app's repeated live view requests are slowed down (a tester's log showed up to 13 per second) and the reason is logged once.

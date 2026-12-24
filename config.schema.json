@@ -150,14 +150,54 @@
         },
         "cameraStreamSource": {
           "title": "Camera stream source",
-          "description": "Where camera live view, snapshots, and HKSV read RTSP streams from. 'Panel' (default) streams through the local Vivint panel. 'Direct' connects directly to each camera's LAN IP when available (falling back to Panel for cameras without direct access or Ping CS6022 cameras). 'External' streams through Vivint's cloud over TLS (rtsps://, falling back to plain external URL if absent).",
+          "description": "Where camera live view, snapshots, and HKSV read RTSP streams from. 'Panel' (default) streams through the local Vivint panel. 'Direct' connects directly to each camera's LAN IP when available (falling back to Panel for cameras without direct access or Ping CS6022 cameras). 'External' streams through Vivint's cloud over TLS (rtsps://, falling back to plain external URL if absent). 'Automatic' uses the first of Direct, Panel and External that answers, for each camera.",
           "type": "string",
           "default": "panel",
           "oneOf": [
             { "title": "Panel (local via Vivint panel, default)", "enum": ["panel"] },
             { "title": "Direct (local directly from camera, fallback to panel)", "enum": ["direct"] },
-            { "title": "External (Vivint cloud over TLS / rtsps)", "enum": ["external"] }
+            { "title": "External (Vivint cloud over TLS / rtsps)", "enum": ["external"] },
+            { "title": "Automatic (direct, then panel, then external)", "enum": ["auto"] }
           ]
+        },
+        "liveStream": {
+          "title": "Camera live view stream",
+          "description": "Which camera stream live view uses. 'Automatic' uses standard definition on Apple Watch and on slow connections such as cellular, and HD otherwise. Cameras without a standard definition stream always use HD.",
+          "type": "string",
+          "default": "hd",
+          "oneOf": [
+            { "title": "HD (default)", "enum": ["hd"] },
+            { "title": "Automatic", "enum": ["auto"] },
+            { "title": "Standard definition", "enum": ["sd"] }
+          ]
+        },
+        "disableCameraAudio": {
+          "title": "Disable camera audio",
+          "description": "Leaves the sound out of live view and recordings.",
+          "type": "boolean",
+          "default": false
+        },
+        "cameraPrewarm": {
+          "title": "Open camera streams early (experimental)",
+          "description": "Connects to a camera when it reports motion, when the doorbell rings, or when the Home app asks for its preview, and keeps that one connection for 45 seconds after the last activity. Live view then starts faster, several viewers share the connection, and HomeKit Secure Video recordings can include a few seconds from before the recording started. At most 3 unused cameras are kept open at once.",
+          "type": "boolean",
+          "default": false
+        },
+        "prebufferCameraIds": {
+          "title": "Cameras to keep connected all the time (experimental)",
+          "description": "Names or IDs of cameras (listed in the startup log) whose stream stays open 24/7, so that HomeKit Secure Video recordings include the seconds before the motion. Each camera uses network bandwidth and one of the Vivint panel's streams all the time, so start with one. Not recommended for battery-powered cameras.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "title": "Camera name or ID",
+            "type": "string"
+          }
+        },
+        "unbridgeCameras": {
+          "title": "Publish cameras as separate accessories",
+          "description": "Shows every camera as its own HomeKit accessory instead of part of the Homebridge bridge, so a slow camera doesn't hold up other devices. Changing this removes the cameras from the Home app: you have to add each one again with the bridge's setup code (Add Accessory > More options), and their rooms, automations and recording settings are lost.",
+          "type": "boolean",
+          "default": false
         },
         "useExternalVideoStreams": {
           "title": "Use external video streams (legacy toggle)",
@@ -238,7 +278,7 @@
         },
         "enableHksv": {
           "title": "Enable HomeKit Secure Video (experimental)",
-          "description": "Adds HomeKit Secure Video recording support to cameras (requires Homebridge 1.4+, an Apple Home Hub, and an iCloud+ plan covering your camera count: 50 GB = 1, 200 GB = 5, 2 TB+ = unlimited). Off by default. After enabling and restarting Homebridge, open each camera in Apple Home -> Settings -> Recording Options and set When Home / When Away to 'Stream & Allow Recording' (if Recording Options does not appear on existing cameras, force-quit and reopen the Home app or restart your active Home Hub). Uses on-demand recording triggered by Vivint camera motion (no continuous prebuffer). Toggling this keeps existing camera accessories, rooms, and automations.",
+          "description": "Adds HomeKit Secure Video recording support to cameras (requires Homebridge 1.4+, an Apple Home Hub, and an iCloud+ plan covering your camera count: 50 GB = 1, 200 GB = 5, 2 TB+ = unlimited). Off by default. After enabling and restarting Homebridge, open each camera in Apple Home -> Settings -> Recording Options and set When Home / When Away to 'Stream & Allow Recording' (if Recording Options does not appear on existing cameras, force-quit and reopen the Home app or restart your active Home Hub). Recording starts when Vivint reports camera motion; to also record the seconds before it, see 'Cameras to keep connected all the time'. Toggling this keeps existing camera accessories, rooms, and automations.",
           "type": "boolean",
           "default": false
         },
@@ -254,12 +294,26 @@
         },
         "hksvVideoProcessing": {
           "title": "HomeKit Secure Video encoding",
-          "description": "Only used when HomeKit Secure Video is enabled. 'Pass through' copies the camera's H.264 video unchanged (low CPU). 'Transcode' re-encodes with libx264 at the resolution, bitrate, and 4-second keyframe interval HomeKit requests (higher CPU, try this if recordings fail or time out).",
+          "description": "Only used when HomeKit Secure Video is enabled. 'Pass through' copies the camera's H.264 video unchanged (low CPU). 'Transcode' re-encodes at the resolution, bitrate, and 4-second keyframe interval HomeKit requests (higher CPU, try this if recordings fail or time out).",
           "type": "string",
           "default": "copy",
           "oneOf": [
             { "title": "Pass through (default)", "enum": ["copy"] },
-            { "title": "Transcode (libx264)", "enum": ["transcode"] }
+            { "title": "Transcode", "enum": ["transcode"] }
+          ]
+        },
+        "hksvVideoEncoder": {
+          "title": "HomeKit Secure Video encoder",
+          "description": "Only used when HomeKit Secure Video encoding is 'Transcode'. A hardware encoder uses less CPU but needs matching hardware and an FFmpeg build that supports it. It is tested before the first recording; if it doesn't work, the log says so and libx264 is used.",
+          "type": "string",
+          "default": "libx264",
+          "oneOf": [
+            { "title": "Software (libx264, default)", "enum": ["libx264"] },
+            { "title": "Apple VideoToolbox (Mac)", "enum": ["h264_videotoolbox"] },
+            { "title": "VA-API (Intel/AMD on Linux)", "enum": ["h264_vaapi"] },
+            { "title": "Intel Quick Sync", "enum": ["h264_qsv"] },
+            { "title": "NVIDIA NVENC", "enum": ["h264_nvenc"] },
+            { "title": "V4L2 M2M (Raspberry Pi 4 and similar)", "enum": ["h264_v4l2m2m"] }
           ]
         },
         "hksvStream": {

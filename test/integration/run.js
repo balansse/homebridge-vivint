@@ -28,7 +28,7 @@ try {
 
 const mocha = require.resolve('mocha/bin/mocha.js')
 const run = cp.spawnSync(process.execPath, [mocha, '--timeout', '120000',
-  path.join(__dirname, '*.test.js'), path.join(__dirname, '..', 'camera_ffmpeg_test.js')], {
+  path.join(__dirname, '*.test.js'), path.join(__dirname, '..', 'camera_ffmpeg_test.js'), path.join(__dirname, '..', 'camera_feed_test.js')], {
   stdio: 'inherit',
   env: { ...process.env, HB_PROJECT: project, FFMPEG_PATH: ffmpegPath },
 })
