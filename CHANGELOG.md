@@ -1,4 +1,4 @@
-## Unreleased
+## 2.0.0-beta.6 (2026-12-23)
 ### Changes
 - Google Nest thermostats linked to Vivint are back in HomeKit when `authMethod` is `oauth` (#176): temperature, humidity, mode, target temperatures and fan, updated live. This uses Vivint's new thermostat service, ported from `vivintpy`, and has not been tried with a real Nest yet. If another plugin already adds your Nest, add `nest_thermostat_device` to **Ignore Devices** to avoid duplicates (an existing `thermostat_device` entry already does this).
 - Added `outletDeviceIds` and `switchDeviceIds`: show selected Vivint switches and dimmers in HomeKit as an on/off Outlet or Switch, for example an outlet module that appears as a dimmable light (Discussion #131). The accessory and its room are kept, but scenes and automations that use it may need to be set up again.
