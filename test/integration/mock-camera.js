@@ -23,6 +23,7 @@ async function startCamera({ sps = SPS, pps = PPS, audio = false, refuseAudio = 
 	const server = net.createServer((socket) => {
 		cam.connections++
 		cam.sockets.add(socket)
+		socket.setNoDelay(true) // Linux would hold back small packets for up to 40 ms
 		socket.on('error', () => {})
 		socket.on('close', () => { cam.sockets.delete(socket); cam.playing.delete(socket) })
 		let input = ''

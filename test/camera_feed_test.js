@@ -139,9 +139,11 @@ describe('shared camera connection', function () {
 		feed.setPersistent()
 		await until(() => failures === 2, 'two silent connections')
 		assert.strictEqual(feed.retryMs, 40)
-		await until(() => feed.isOpen, 'open')
-		source.frame(IDR, 1)
-		await until(() => feed.retryMs === 10, 'reset by video')
+		let timestamp = 0
+		await until(() => {
+			source.frame(IDR, timestamp++)
+			return feed.retryMs === 10
+		}, 'reset by video')
 	})
 
 	it('goes on without audio when the camera refuses that track', async function () {
